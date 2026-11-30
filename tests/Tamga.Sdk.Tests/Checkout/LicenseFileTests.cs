@@ -37,6 +37,8 @@ public class LicenseFileTests
                 ["id"] = licenseId.ToString(),
                 ["attributes"] = new JsonObject
                 {
+                    ["policy_id"] = "01936f3e-0000-7000-8000-00000000c001",
+                    ["product_id"] = "01936f3e-0000-7000-8000-00000000d001",
                     ["key"] = key,
                     ["suspended"] = false,
                 },
@@ -74,7 +76,7 @@ public class LicenseFileTests
         var licenseFile = LicenseFile.Parse(pem);
         Assert.True(licenseFile.Verify(publicKey));
 
-        var license = licenseFile.VerifyAndDecrypt(publicKey, licenseKey: "unused-for-plain-files");
+        var license = licenseFile.VerifyAndDecrypt(publicKey, licenseKey: "LIC-ABC-123");
         Assert.Equal(licenseId, license.Id);
         Assert.Equal("LIC-ABC-123", license.Key);
     }

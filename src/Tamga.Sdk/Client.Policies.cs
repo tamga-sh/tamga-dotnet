@@ -38,8 +38,8 @@ public sealed partial class TamgaClient
     /// you hold a policy id and no license id.
     /// </para>
     /// <para>
-    /// You cannot get from a <see cref="License"/> to its policy id client-side in any case: the
-    /// license resource carries no <c>policy_id</c> attribute and no <c>relationships</c> object.
+    /// A <see cref="License"/> carries its <see cref="License.PolicyId"/> as a flat attribute, so the
+    /// id to pass here is already in hand after any license read or validation.
     /// </para>
     /// </remarks>
     /// <exception cref="TamgaForbiddenException"><c>403 FORBIDDEN</c> — the credential lacks <c>policy.read</c>; a license key always does. Use <see cref="GetLicensePolicyAsync"/>.</exception>

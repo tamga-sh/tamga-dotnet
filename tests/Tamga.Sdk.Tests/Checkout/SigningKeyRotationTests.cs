@@ -21,7 +21,14 @@ namespace Tamga.Sdk.Tests.Checkout;
 /// </remarks>
 public class SigningKeyRotationTests
 {
-    private const long ClockBeforeAnyExpiry = 0;
+    /// <summary>
+    /// The payloads below are issued at this instant; the always-on <c>iat</c> sanity check refuses
+    /// any earlier clock, so tests that are not about time use it rather than 0.
+    /// </summary>
+    private const long ClockAtIssue = 1767225600;
+
+    /// <summary>The server-issued machine-file fixtures were all issued at this instant.</summary>
+    private const long FixtureIssuedAt = 1787279069;
 
     private sealed record Signer(string PublicKeyB64, byte[] PublicKey, Key PrivateKey) : IDisposable
     {
@@ -51,7 +58,14 @@ public class SigningKeyRotationTests
             {
                 ["type"] = "licenses",
                 ["id"] = licenseId.ToString(),
-                ["attributes"] = new JsonObject { ["key"] = "LIC-ROTATE-1", ["suspended"] = false, ["uses"] = 1 },
+                ["attributes"] = new JsonObject
+                {
+                    ["policy_id"] = "01936f3e-0000-7000-8000-00000000c001",
+                    ["product_id"] = "01936f3e-0000-7000-8000-00000000d001",
+                    ["key"] = "LIC-ROTATE-1",
+                    ["suspended"] = false,
+                    ["uses"] = 1,
+                },
             },
             ["meta"] = meta,
         }.ToJsonString();
@@ -119,7 +133,7 @@ public class SigningKeyRotationTests
             SigningKeyResourceFor(oldKey.Kid, oldKey.PublicKeyB64, "retired"),
         });
 
-        var (license, claims, usedKey) = file.VerifyWithKeySet(keySet, "unused-for-plain", ClockBeforeAnyExpiry);
+        var (license, claims, usedKey) = file.VerifyWithKeySet(keySet, "LIC-ROTATE-1", ClockAtIssue);
 
         Assert.Equal(licenseId, license.Id);
         Assert.Equal(oldKey.Kid, claims.KeyId);
@@ -128,7 +142,7 @@ public class SigningKeyRotationTests
 
         // And the single-key path against the CURRENT key is exactly the lockout this fixes.
         Assert.Throws<SignatureVerificationException>(
-            () => file.VerifyAndDecrypt(newKey.PublicKey, "unused-for-plain", ClockBeforeAnyExpiry));
+            () => file.VerifyAndDecrypt(newKey.PublicKey, "LIC-ROTATE-1", ClockAtIssue));
     }
 
     /// <summary>
@@ -146,7 +160,7 @@ public class SigningKeyRotationTests
         var activeOnly = SigningKeySet.FromResources(new[] { SigningKeyResourceFor(newKey.Kid, newKey.PublicKeyB64, "active") });
 
         var ex = Assert.Throws<UnknownSigningKeyException>(
-            () => file.VerifyWithKeySet(activeOnly, "unused-for-plain", ClockBeforeAnyExpiry));
+            () => file.VerifyWithKeySet(activeOnly, "LIC-ROTATE-1", ClockAtIssue));
 
         // Still NOT a forgery verdict — the caller is told to refresh, not to refuse.
         Assert.Equal(oldKey.Kid, ex.KeyId);
@@ -168,14 +182,14 @@ public class SigningKeyRotationTests
 
         // (a) authentic file, key not held → selection failure, NOT a signature failure.
         var selection = Assert.Throws<UnknownSigningKeyException>(
-            () => authentic.VerifyWithKeySet(keySet, "unused-for-plain", ClockBeforeAnyExpiry));
+            () => authentic.VerifyWithKeySet(keySet, "LIC-ROTATE-1", ClockAtIssue));
         Assert.IsAssignableFrom<SigningKeySelectionException>(selection);
         Assert.IsNotType<SignatureVerificationException>(selection);
 
         // (b) a file naming a key we DO hold, whose signature was made by another key → forged.
         var forged = LicenseFile.Parse(BuildLicensePem(unknownKey, LicensePayload(Guid.NewGuid(), trustedKey.Kid)));
         var forgery = Assert.Throws<SignatureVerificationException>(
-            () => forged.VerifyWithKeySet(keySet, "unused-for-plain", ClockBeforeAnyExpiry));
+            () => forged.VerifyWithKeySet(keySet, "LIC-ROTATE-1", ClockAtIssue));
         Assert.IsNotAssignableFrom<SigningKeySelectionException>(forgery);
         Assert.Contains("forged or corrupted", forgery.Message, StringComparison.Ordinal);
         Assert.IsNotType<LicenseKeyMismatchException>(forgery);
@@ -196,7 +210,7 @@ public class SigningKeyRotationTests
         var keySet = SigningKeySet.FromPublicKeys(trusted.PublicKeyB64);
 
         var ex = Assert.Throws<UnpublishedSigningKeyException>(
-            () => file.VerifyWithKeySet(keySet, "unused-for-plain", ClockBeforeAnyExpiry));
+            () => file.VerifyWithKeySet(keySet, "LIC-ROTATE-1", ClockAtIssue));
 
         Assert.Equal("e3b0c44298fc1c14", ex.KeyId);
         Assert.IsNotType<UnknownSigningKeyException>(ex);
@@ -219,7 +233,7 @@ public class SigningKeyRotationTests
         var file = LicenseFile.Parse(BuildLicensePem(signer, LicensePayload(Guid.NewGuid(), other.Kid)));
         var keySet = SigningKeySet.FromPublicKeys(signer.PublicKeyB64, other.PublicKeyB64);
 
-        var (license, claims, usedKey) = file.VerifyWithKeySet(keySet, "unused-for-plain", ClockBeforeAnyExpiry);
+        var (license, claims, usedKey) = file.VerifyWithKeySet(keySet, "LIC-ROTATE-1", ClockAtIssue);
 
         Assert.Equal("LIC-ROTATE-1", license.Key);
         Assert.Equal(other.Kid, claims.KeyId);
@@ -231,13 +245,13 @@ public class SigningKeyRotationTests
     public void LicenseFile_KeySetPath_StillEnforcesTheSignedExpiry()
     {
         using var signer = NewSigner();
-        var file = LicenseFile.Parse(BuildLicensePem(signer, LicensePayload(Guid.NewGuid(), signer.Kid, exp: 1_000)));
+        var file = LicenseFile.Parse(BuildLicensePem(signer, LicensePayload(Guid.NewGuid(), signer.Kid, exp: 1767226600)));
         var keySet = SigningKeySet.FromPublicKeys(signer.PublicKeyB64);
 
-        Assert.Throws<LicenseFileExpiredException>(() => file.VerifyWithKeySet(keySet, "unused-for-plain", 2_000));
+        Assert.Throws<LicenseFileExpiredException>(() => file.VerifyWithKeySet(keySet, "LIC-ROTATE-1", 1767228600));
 
         // ...and the same file is fine before its expiry.
-        Assert.Equal(signer.Kid, file.VerifyWithKeySet(keySet, "unused-for-plain", 500).Claims.KeyId);
+        Assert.Equal(signer.Kid, file.VerifyWithKeySet(keySet, "LIC-ROTATE-1", 1767226100).Claims.KeyId);
     }
 
     /// <summary>An encrypted file works the same way — the kid is read after AES-GCM authenticates the payload.</summary>
@@ -264,7 +278,7 @@ public class SigningKeyRotationTests
         var pem = $"-----BEGIN LICENSE FILE-----\n{Convert.ToBase64String(Encoding.UTF8.GetBytes(certJson))}\n-----END LICENSE FILE-----";
 
         var keySet = SigningKeySet.FromPublicKeys(signer.PublicKeyB64);
-        var license = LicenseFile.Parse(pem).VerifyAndDecrypt(keySet, licenseKey, ClockBeforeAnyExpiry);
+        var license = LicenseFile.Parse(pem).VerifyAndDecrypt(keySet, licenseKey, ClockAtIssue);
 
         Assert.Equal("LIC-ROTATE-1", license.Key);
     }
@@ -275,7 +289,7 @@ public class SigningKeyRotationTests
         using var signer = NewSigner();
         var file = LicenseFile.Parse(BuildLicensePem(signer, LicensePayload(Guid.NewGuid(), signer.Kid)));
 
-        Assert.Throws<ArgumentNullException>(() => file.VerifyWithKeySet(null!, "unused", ClockBeforeAnyExpiry));
+        Assert.Throws<ArgumentNullException>(() => file.VerifyWithKeySet(null!, "unused", ClockAtIssue));
     }
 
     // ── D16: verify first; label with the kid; wrong key material is not a forgery ────────────
@@ -316,7 +330,7 @@ public class SigningKeyRotationTests
         var file = LicenseFile.Parse($"-----BEGIN LICENSE FILE-----\n{Convert.ToBase64String(Encoding.UTF8.GetBytes(certJson))}\n-----END LICENSE FILE-----");
 
         var ex = Assert.Throws<SignatureVerificationException>(
-            () => file.VerifyWithKeySet(SigningKeySet.FromPublicKeys(trusted.PublicKeyB64), "unused", ClockBeforeAnyExpiry));
+            () => file.VerifyWithKeySet(SigningKeySet.FromPublicKeys(trusted.PublicKeyB64), "unused", ClockAtIssue));
 
         // The kid was unreadable, so the failure is labelled a signature failure — and it is
         // exactly the base type, never the wrong-key subclass.
@@ -336,14 +350,14 @@ public class SigningKeyRotationTests
         var file = LicenseFile.Parse(EncryptedLicensePem(signer, LicensePayload(Guid.NewGuid(), signer.Kid), "right-key"));
         var keySet = SigningKeySet.FromPublicKeys(signer.PublicKeyB64);
 
-        var ex = Assert.Throws<LicenseKeyMismatchException>(() => file.VerifyWithKeySet(keySet, "wrong-key", ClockBeforeAnyExpiry));
+        var ex = Assert.Throws<LicenseKeyMismatchException>(() => file.VerifyWithKeySet(keySet, "wrong-key", ClockAtIssue));
 
         Assert.IsAssignableFrom<SignatureVerificationException>(ex);
         Assert.IsNotAssignableFrom<SigningKeySelectionException>(ex);
         Assert.NotNull(ex.InnerException);
 
         // And the same file opens with the right key.
-        Assert.Equal("LIC-ROTATE-1", file.VerifyAndDecrypt(keySet, "right-key", ClockBeforeAnyExpiry).Key);
+        Assert.Equal("LIC-ROTATE-1", file.VerifyAndDecrypt(keySet, "right-key", ClockAtIssue).Key);
     }
 
     /// <summary>An encrypted file from a stale key set, correct license key: the kid is read (AES-GCM authenticates it) and says "unknown key", as before.</summary>
@@ -355,7 +369,7 @@ public class SigningKeyRotationTests
         var file = LicenseFile.Parse(EncryptedLicensePem(signer, LicensePayload(Guid.NewGuid(), signer.Kid), "right-key"));
 
         var ex = Assert.Throws<UnknownSigningKeyException>(
-            () => file.VerifyWithKeySet(SigningKeySet.FromPublicKeys(trusted.PublicKeyB64), "right-key", ClockBeforeAnyExpiry));
+            () => file.VerifyWithKeySet(SigningKeySet.FromPublicKeys(trusted.PublicKeyB64), "right-key", ClockAtIssue));
 
         Assert.Equal(signer.Kid, ex.KeyId);
         Assert.Equal(new[] { trusted.Kid }, ex.AvailableKeyIds);
@@ -375,7 +389,7 @@ public class SigningKeyRotationTests
         var file = LicenseFile.Parse(EncryptedLicensePem(signer, LicensePayload(Guid.NewGuid(), signer.Kid), "right-key"));
 
         var ex = Assert.Throws<SignatureVerificationException>(
-            () => file.VerifyWithKeySet(SigningKeySet.FromPublicKeys(trusted.PublicKeyB64), "wrong-key", ClockBeforeAnyExpiry));
+            () => file.VerifyWithKeySet(SigningKeySet.FromPublicKeys(trusted.PublicKeyB64), "wrong-key", ClockAtIssue));
 
         Assert.IsType<SignatureVerificationException>(ex);
     }
@@ -392,7 +406,7 @@ public class SigningKeyRotationTests
         var file = MachineFile.Parse($"-----BEGIN MACHINE FILE-----\n{Convert.ToBase64String(Encoding.UTF8.GetBytes(certJson))}\n-----END MACHINE FILE-----");
 
         var ex = Assert.Throws<SignatureVerificationException>(() => file.VerifyWithKeySet(
-            LicenseScheme.Ed25519Sign, SigningKeySet.FromPublicKeys(trusted.PublicKeyB64), "unused", "fp", ClockBeforeAnyExpiry));
+            LicenseScheme.Ed25519Sign, SigningKeySet.FromPublicKeys(trusted.PublicKeyB64), "unused", "fp", ClockAtIssue));
 
         Assert.IsType<SignatureVerificationException>(ex);
     }
@@ -418,10 +432,10 @@ public class SigningKeyRotationTests
         var keySet = SigningKeySet.FromPublicKeys(signer.PublicKeyB64);
 
         var ex = Assert.Throws<LicenseKeyMismatchException>(() => file.VerifyWithKeySet(
-            LicenseScheme.Ed25519Sign, keySet, licenseKey, "fp-other-machine", ClockBeforeAnyExpiry));
+            LicenseScheme.Ed25519Sign, keySet, licenseKey, "fp-other-machine", ClockAtIssue));
 
         Assert.IsAssignableFrom<SignatureVerificationException>(ex);
-        Assert.Equal(fingerprint, file.VerifyAndDecrypt(LicenseScheme.Ed25519Sign, keySet, licenseKey, fingerprint, ClockBeforeAnyExpiry).Fingerprint);
+        Assert.Equal(fingerprint, file.VerifyAndDecrypt(LicenseScheme.Ed25519Sign, keySet, licenseKey, fingerprint, ClockAtIssue).Fingerprint);
     }
 
     // ── Machine files ─────────────────────────────────────────────────────────
@@ -443,7 +457,7 @@ public class SigningKeyRotationTests
         });
 
         var (machine, claims, usedKey) = file.VerifyWithKeySet(
-            LicenseScheme.Ed25519Sign, keySet, "unused-for-plain", fingerprint, ClockBeforeAnyExpiry);
+            LicenseScheme.Ed25519Sign, keySet, "LIC-ROTATE-1", fingerprint, ClockAtIssue);
 
         Assert.Equal(machineId, machine.Id);
         Assert.Equal(oldKey.Kid, claims.KeyId);
@@ -461,7 +475,7 @@ public class SigningKeyRotationTests
         var keySet = SigningKeySet.FromPublicKeys(trusted.PublicKeyB64);
 
         var ex = Assert.Throws<UnknownSigningKeyException>(() => file.VerifyWithKeySet(
-            LicenseScheme.Ed25519Sign, keySet, "unused-for-plain", fingerprint, ClockBeforeAnyExpiry));
+            LicenseScheme.Ed25519Sign, keySet, "LIC-ROTATE-1", fingerprint, ClockAtIssue));
 
         Assert.Equal(unknown.Kid, ex.KeyId);
         Assert.IsNotType<SignatureVerificationException>(ex);
@@ -483,7 +497,7 @@ public class SigningKeyRotationTests
         var file = MachineFile.Parse(BuildMachinePem(signer, MachinePayload(Guid.NewGuid(), fingerprint, signer.Kid)));
 
         var ex = Assert.Throws<SigningKeyNotApplicableException>(() => file.VerifyWithKeySet(
-            scheme, SigningKeySet.FromPublicKeys(signer.PublicKeyB64), "unused", fingerprint, ClockBeforeAnyExpiry));
+            scheme, SigningKeySet.FromPublicKeys(signer.PublicKeyB64), "unused", fingerprint, ClockAtIssue));
 
         Assert.Equal(scheme, ex.Scheme);
         Assert.IsAssignableFrom<SigningKeySelectionException>(ex);
@@ -497,7 +511,7 @@ public class SigningKeyRotationTests
         var file = MachineFile.Parse(BuildMachinePem(signer, MachinePayload(Guid.NewGuid(), fingerprint, signer.Kid)));
 
         Assert.Throws<SchemeNotSupportedException>(() => file.VerifyWithKeySet(
-            LicenseScheme.Rsa2048JwtRs256, SigningKeySet.FromPublicKeys(signer.PublicKeyB64), "unused", fingerprint, ClockBeforeAnyExpiry));
+            LicenseScheme.Rsa2048JwtRs256, SigningKeySet.FromPublicKeys(signer.PublicKeyB64), "unused", fingerprint, ClockAtIssue));
     }
 
     /// <summary><see cref="LicenseScheme.None"/> signs with Ed25519, so it goes through unhindered.</summary>
@@ -509,7 +523,7 @@ public class SigningKeyRotationTests
         var file = MachineFile.Parse(BuildMachinePem(signer, MachinePayload(Guid.NewGuid(), fingerprint, signer.Kid)));
 
         var machine = file.VerifyAndDecrypt(
-            LicenseScheme.None, SigningKeySet.FromPublicKeys(signer.PublicKeyB64), "unused", fingerprint, ClockBeforeAnyExpiry);
+            LicenseScheme.None, SigningKeySet.FromPublicKeys(signer.PublicKeyB64), "unused", fingerprint, ClockAtIssue);
 
         Assert.Equal(fingerprint, machine.Fingerprint);
     }
@@ -519,11 +533,11 @@ public class SigningKeyRotationTests
     {
         using var signer = NewSigner();
         const string fingerprint = "fp-rotate-6";
-        var file = MachineFile.Parse(BuildMachinePem(signer, MachinePayload(Guid.NewGuid(), fingerprint, signer.Kid, exp: 1_000)));
+        var file = MachineFile.Parse(BuildMachinePem(signer, MachinePayload(Guid.NewGuid(), fingerprint, signer.Kid, exp: 1767226600)));
         var keySet = SigningKeySet.FromPublicKeys(signer.PublicKeyB64);
 
         Assert.Throws<LicenseFileExpiredException>(() => file.VerifyWithKeySet(
-            LicenseScheme.Ed25519Sign, keySet, "unused", fingerprint, 2_000));
+            LicenseScheme.Ed25519Sign, keySet, "unused", fingerprint, 1767228600));
     }
 
     [Fact]
@@ -533,7 +547,7 @@ public class SigningKeyRotationTests
         var file = MachineFile.Parse(BuildMachinePem(signer, MachinePayload(Guid.NewGuid(), "fp", signer.Kid)));
 
         Assert.Throws<ArgumentNullException>(() => file.VerifyWithKeySet(
-            LicenseScheme.Ed25519Sign, null!, "unused", "fp", ClockBeforeAnyExpiry));
+            LicenseScheme.Ed25519Sign, null!, "unused", "fp", ClockAtIssue));
     }
 
     // ── Server-issued fixtures ────────────────────────────────────────────────
@@ -577,7 +591,7 @@ public class SigningKeyRotationTests
                 keySet,
                 fixture["license_key"]?.GetValue<string>() ?? string.Empty,
                 fixture["fingerprint"]!.GetValue<string>(),
-                ClockBeforeAnyExpiry);
+                FixtureIssuedAt);
 
             Assert.Equal(fixture["kid"]!.GetValue<string>(), claims.KeyId);
             Assert.Equal(claims.KeyId, key.KeyId);
@@ -596,7 +610,7 @@ public class SigningKeyRotationTests
         var keySet = SigningKeySet.FromPublicKeys(signer.PublicKeyB64);
 
         var licenseFile = LicenseFile.Parse(BuildLicensePem(signer, LicensePayload(Guid.NewGuid(), signer.Kid)));
-        Assert.Equal("LIC-ROTATE-1", licenseFile.VerifyAndDecrypt(keySet, "unused-for-plain").Key);
+        Assert.Equal("LIC-ROTATE-1", licenseFile.VerifyAndDecrypt(keySet, "LIC-ROTATE-1").Key);
 
         const string fingerprint = "fp-local-clock";
         var machineFile = MachineFile.Parse(BuildMachinePem(signer, MachinePayload(Guid.NewGuid(), fingerprint, signer.Kid)));
@@ -630,7 +644,7 @@ public class SigningKeyRotationTests
         var file = MachineFile.Parse(BuildMachinePem(forger, MachinePayload(Guid.NewGuid(), fingerprint, trusted.Kid)));
 
         var ex = Assert.Throws<SignatureVerificationException>(() => file.VerifyWithKeySet(
-            LicenseScheme.Ed25519Sign, SigningKeySet.FromPublicKeys(trusted.PublicKeyB64), "unused", fingerprint, ClockBeforeAnyExpiry));
+            LicenseScheme.Ed25519Sign, SigningKeySet.FromPublicKeys(trusted.PublicKeyB64), "unused", fingerprint, ClockAtIssue));
 
         Assert.Contains("forged or corrupted", ex.Message, StringComparison.Ordinal);
         Assert.IsNotAssignableFrom<SigningKeySelectionException>(ex);
@@ -645,14 +659,14 @@ public class SigningKeyRotationTests
 
         var file = LicenseFile.Parse(BuildLicensePem(signer, LicensePayload(Guid.NewGuid(), signer.Kid)));
         var ex = Assert.Throws<UnknownSigningKeyException>(() => file.VerifyWithKeySet(
-            SigningKeySet.FromPublicKeys(trusted.PublicKeyB64), "unused", ClockBeforeAnyExpiry));
+            SigningKeySet.FromPublicKeys(trusted.PublicKeyB64), "unused", ClockAtIssue));
 
         Assert.Equal(new[] { trusted.Kid }, ex.AvailableKeyIds);
         Assert.Contains(trusted.Kid, ex.Message, StringComparison.Ordinal);
 
         // An empty set says so rather than printing an empty list.
         var emptyEx = Assert.Throws<UnknownSigningKeyException>(() => file.VerifyWithKeySet(
-            SigningKeySet.Empty, "unused", ClockBeforeAnyExpiry));
+            SigningKeySet.Empty, "unused", ClockAtIssue));
         Assert.Empty(emptyEx.AvailableKeyIds);
         Assert.Contains("no usable key", emptyEx.Message, StringComparison.OrdinalIgnoreCase);
     }
@@ -702,8 +716,8 @@ public class SigningKeyRotationTests
 
         Assert.True(file.Verify(signer.PublicKey));
         Assert.False(file.Verify(other.PublicKey));
-        Assert.Equal("LIC-ROTATE-1", file.VerifyAndDecrypt(signer.PublicKey, "unused", ClockBeforeAnyExpiry).Key);
-        Assert.Throws<SignatureVerificationException>(() => file.VerifyAndDecrypt(other.PublicKey, "unused", ClockBeforeAnyExpiry));
+        Assert.Equal("LIC-ROTATE-1", file.VerifyAndDecrypt(signer.PublicKey, "LIC-ROTATE-1", ClockAtIssue).Key);
+        Assert.Throws<SignatureVerificationException>(() => file.VerifyAndDecrypt(other.PublicKey, "LIC-ROTATE-1", ClockAtIssue));
 
         // A pre-v2 file is refused before anything else — at Parse now, so no verifier and no key
         // is ever involved. A v1 alg with a perfectly good signature is UnsupportedAlgorithm, not
@@ -737,7 +751,7 @@ public class SigningKeyRotationTests
 
             var ex = Assert.Throws<SigningKeyNotApplicableException>(() => file.VerifyWithKeySet(
                 scheme, keySet, fixture["license_key"]?.GetValue<string>() ?? string.Empty,
-                fixture["fingerprint"]!.GetValue<string>(), ClockBeforeAnyExpiry));
+                fixture["fingerprint"]!.GetValue<string>(), ClockAtIssue));
 
             Assert.Equal(scheme, ex.Scheme);
 

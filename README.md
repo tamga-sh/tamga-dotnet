@@ -93,9 +93,10 @@ heartbeat.Faulted += ex =>
 heartbeat.Start();
 ```
 
-[`samples/`](samples/) holds five runnable console programs covering
+[`samples/`](samples/) holds six runnable console programs covering
 validation, offline license checkout and verification, machine activation
-with heartbeats, offline proofs, and entitlements.
+with heartbeats, offline proofs, entitlements, and a product-pinned secure
+integration (`samples/SecureIntegration`).
 
 ### Activation that can run twice
 
@@ -251,6 +252,94 @@ so this SDK never parses a prefix to infer a token's type.
 A TOTP code can be attached to every authenticated request with
 `TamgaClientOptions.Otp`, which is sent as the `Tamga-OTP` header.
 
+## Secure integration checklist
+
+One Tamga account has **one** signing key set and serves **every** product. A
+signature therefore proves "this account's server issued it" and nothing more:
+without the steps below, a license file, a validate answer or an offline proof
+for product A is accepted by product B. The minimal correct integration (the
+runnable version is [`samples/SecureIntegration`](samples/SecureIntegration)):
+
+```csharp
+using Tamga.Sdk;
+using Tamga.Sdk.Checkout;
+using Tamga.Sdk.Models;
+
+// 1. Trust anchor: public keys COMPILED INTO your build (see the rule below).
+SigningKeySet keys = SigningKeySet.FromPublicKeys("<account Ed25519 public key, base64>");
+
+// 3 + 4. A product-pinned client that requires signed validation answers.
+using var client = new TamgaClient(new TamgaClientOptions
+{
+    AccountId = accountId,
+    BaseUrl = "https://api.tamga.sh",
+    Auth = new AuthTransport.License(licenseKey),
+    ProductId = productId,                                    // merged into scope.product + asserted
+    ResponseSigning = new ResponseSigningOptions(keys, Require: true),
+});
+
+// 2. Offline: verify the .lic and .machine together.
+VerifiedLicenseAndMachine pair = OfflineFiles.VerifyLicenseAndMachine(
+    licPem, machinePem, licenseKey, fingerprint, keys,
+    new LicenseVerifyOptions
+    {
+        ExpectedProductId = productId,
+        RequireEncrypted = true,
+        RequireExpiry = true,
+        RequiredEntitlements = ["pro"],                       // 5. signed entitlements only
+        TimeProvider = trustedClock,                          // a clock the user cannot wind back
+    });
+
+// 6. Offline proof v2: a verifier nonce in the dataset and an explicit max age.
+VerifiedProofV2 proof = machineProof.VerifyV2(
+    keys,
+    new ProofV2Expectations { AccountId = Guid.Parse(accountId), MachineId = machineId, Fingerprint = fingerprint, Dataset = nonceDataset },
+    ProofMaxAge.Of(TimeSpan.FromDays(1)));
+```
+
+1. **Embed the public key set; never fetch it at runtime.** `GET /signing-keys`
+   needs `account.read`, which license keys do not have, and see the trust
+   anchor rule below.
+2. **Verify files through `OfflineFiles.VerifyLicenseAndMachine`** with
+   `ExpectedProductId`, `RequireEncrypted = true`, `RequireExpiry = true` and a
+   trusted clock. It also ties the `.machine` to the `.lic` (license and
+   policy) and to this machine's fingerprint.
+3. **Pin the client to the product** (`TamgaClientOptions.ProductId`, or
+   `Scope.Product` per call). Every 2xx answer is also checked client-side and
+   the check is fail-closed: a reply whose `product_id` is absent **or** different
+   becomes `PRODUCT_SCOPE_MISMATCH`, so an older server that silently drops the
+   scope cannot validate another product's key. `QuickValidateAsync` cannot be
+   asserted (its reply is flat, with no license), so a product-bound app uses
+   `ValidateByIdAsync`.
+4. **Require signed validation answers** (`ResponseSigningOptions(keys,
+   Require: true)`). Each validation call sends a fresh nonce and verifies the
+   `Content-Digest`/`Signature` pair against your key set. When the request had
+   a body, the signature also covers the SHA-256 of the exact request bytes the
+   SDK sent, so a relay cannot strip `scope.fingerprint` or `scope.entitlements`
+   and forward the server's VALID for the unscoped call; a reply in the wrong
+   form (4 vs 5 components) is refused.
+5. **Gate features only on the signed `Entitlements` and `Metadata` of a
+   verified file** (`RequiredEntitlements` matches exactly and case-sensitively:
+   `"Pro"` does not match a signed `"pro"`, unlike the online scope) — never on the unsigned `included` entitlements of an
+   online response.
+6. **Offline proofs: use v2** with a verifier nonce in the dataset and a
+   `ProofMaxAge`. The v1x0 proof has no time and no license binding.
+
+**Trust anchor rule.**
+
+- A key set fetched at runtime (`GetSigningKeySetAsync` / `ListSigningKeysAsync`)
+  is only trustworthy in a backend the vendor controls.
+- An application installed on a customer's machine or site must verify **only**
+  against keys compiled into its build.
+- It must **never merge fetched keys into that set.** Merging lets a rogue
+  host, a TLS-intercepting proxy or an edited config inject the attacker's own
+  key and sign any license.
+- Rotation is handled by shipping the new public key in a release *before*
+  rotating, and keeping retired keys in the set.
+- `UnknownSigningKeyException` in a client app means "ship an update that
+  carries the new key" — not "fetch the set again". Re-fetching is advice for
+  vendor backends only.
+
 ## Offline verification
 
 > **Compatibility warning — v1 offline license files are rejected.** A
@@ -270,13 +359,25 @@ using Tamga.Sdk.Models;
 
 LicenseFile file = await client.CheckOutLicenseAsync(licenseId, encrypt: true, ttl: 3600);
 
-// Persist file.Certificate somewhere; verify it later, offline.
-byte[] accountPublicKey = Convert.FromBase64String(accountEd25519PublicKeyBase64);
+// Persist file.Certificate somewhere; verify it later, offline. The key is a literal
+// compiled into your build — never a value fetched or configured at runtime.
+byte[] accountPublicKey = Convert.FromBase64String("<account Ed25519 public key, base64>");
 
 try
 {
-    License license = file.VerifyAndDecrypt(accountPublicKey, "YOUR-LICENSE-KEY");
-    Console.WriteLine($"Verified license {license.Id}, suspended={license.Suspended}.");
+    License license = file.VerifyAndDecrypt(
+        accountPublicKey,
+        "YOUR-LICENSE-KEY",
+        new LicenseVerifyOptions { ExpectedProductId = productId, RequireEncrypted = true, RequireExpiry = true });
+    Console.WriteLine($"Verified license {license.Id} of product {license.ProductId}.");
+}
+catch (ProductMismatchException)
+{
+    Console.WriteLine("Valid file, but for another product.");
+}
+catch (LicenseSuspendedException ex) when (ex.License is not null)
+{
+    Console.WriteLine("Suspended — the signed limits are still readable for a grace period.");
 }
 catch (LicenseFileExpiredException ex)
 {
@@ -293,12 +394,13 @@ catch (SignatureVerificationException)
 the current time rather than trusting a user-controlled system clock:
 
 ```csharp
-(License license, LicenseFileClaims claims) = file.VerifyWithClaims(
+VerifiedLicenseFile verified = file.VerifyWithClaims(
     accountPublicKey,
     "YOUR-LICENSE-KEY",
-    serverSuppliedUnixSeconds);
+    new LicenseVerifyOptions { TimeProvider = trustedClock });
 
-Console.WriteLine($"jti={claims.Id} kid={claims.KeyId} exp={claims.ExpiresAt}");
+Console.WriteLine($"jti={verified.Claims.Id} kid={verified.Claims.KeyId} exp={verified.Claims.ExpiresAt}");
+// verified.Raw is the verified payload JSON: a signed field this SDK does not model yet is not lost.
 ```
 
 Machine files work the same way, except that they are bound to one machine
@@ -315,8 +417,15 @@ Machine machine = machineFile.VerifyAndDecrypt(
     LicenseScheme.Ed25519Sign,
     accountPublicKey,
     "YOUR-LICENSE-KEY",
-    "a-stable-machine-fingerprint");
+    "a-stable-machine-fingerprint",
+    new MachineVerifyOptions { RequireEncrypted = true, RequireExpiry = true });
 ```
+
+A plain (`base64+…`) machine file is **not** bound to its machine by
+decryption, so the SDK compares its signed fingerprint with yours
+(`FingerprintMismatchException`) and `RequireEncrypted` refuses plain files
+outright. Prefer `OfflineFiles.VerifyLicenseAndMachine`, which verifies both
+files together (see the checklist above).
 
 `ttl` is validated client-side before the request is sent, mirroring the
 server's `> 0 && <= 31536000` range check
@@ -332,10 +441,19 @@ server's `> 0 && <= 31536000` range check
   uses `salt = "tamga:machine-file-key-v1"`, `ikm = <license key>`,
   `info = <machine fingerprint>`
   (`src/Tamga.Sdk/Crypto/Hkdf.cs::Hkdf.DeriveMachineFileKey`), which is why a
-  machine file cannot be decrypted anywhere but on the machine it was issued
-  for. The pre-v2 license-file transform — the license key's raw UTF-8 bytes
+  *encrypted* machine file cannot be decrypted anywhere but on the machine it
+  was issued for. A plain machine file has no such binding — the licence
+  holder can request one — so the SDK compares its signed fingerprint with the
+  caller's on every verify, and `RequireEncrypted` refuses it. The pre-v2 license-file transform — the license key's raw UTF-8 bytes
   zero-padded to 32 — was removed rather than deprecated; no code path can
   produce or consume it.
+- **Check order on a `.lic`:** signature, encryption requirement, decode, shape,
+  plain-file key compare, **product/policy**, exp/iat, license state,
+  entitlements. Product and policy come before the time and state checks, so an
+  expired or suspended file of another product is a `ProductMismatchException`
+  and never reaches a grace-period handler; only the errors raised after that
+  (`LicenseFileExpiredException`, `LicenseExpiredException`,
+  `LicenseSuspendedException`) carry the verified license.
 - **Expiry is enforced, not advisory — on both file formats.**
   `iat`/`exp`/`jti`/`kid` are carried inside the signed bytes
   (`src/Tamga.Sdk/Models/License.cs::LicenseFileClaims`) and checked on every
@@ -344,9 +462,14 @@ server's `> 0 && <= 31536000` range check
   `src/Tamga.Sdk/Checkout/MachineFile.cs::MachineFile.VerifyWithClaims`). An
   expired-but-authentic file raises `LicenseFileExpiredException`, distinct
   from the `SignatureVerificationException` a forged one raises, so "fetch a
-  fresh file" and "someone tampered with this" are not the same outcome. A
-  checkout made without a `ttl` legitimately carries no `exp` and never
-  expires. Each `VerifyAndDecrypt`/`VerifyWithClaims` has an overload taking
+  fresh file" and "someone tampered with this" are not the same outcome. The
+  server caps `exp` at the license's own expiry; a perpetual license checked
+  out without a `ttl` legitimately carries no `exp` and never expires — pass a
+  `ttl`, or set `RequireExpiry`, to bound the offline period. `iat` is checked
+  too: a file issued in the future throws `FileNotYetValidException` (the
+  clock-rollback signal), and `LicenseVerifyOptions.EnforceLicenseState`
+  (on by default) refuses a suspended or expired license while letting a
+  grace-period app catch the exception and read the signed limits. Each `VerifyAndDecrypt`/`VerifyWithClaims` has an overload taking
   `nowUnixSeconds`, so an application holding a server-supplied timestamp can
   use it instead of the local clock, which on an offline client is under the
   attacker's control. The `ttl`/`expiry` fields returned in the checkout
@@ -392,7 +515,28 @@ server's `> 0 && <= 31536000` range check
   formats sign the UTF-8 bytes of the `enc` base64 string itself
   (`LicenseFile.Verify`, `MachineFile.Verify`). Any reimplementation that
   hashes the decoded payload will reject every genuine file.
-- **Offline proofs are always RSA-2048 PKCS#1 v1.5 / SHA-256**, over a
+- **Prefer offline proof v2.** `GenerateOfflineProofAsync` returns
+  `MachineProof.ProofV2` (`null` from an older server) next to the v1x0
+  proof; `VerifyV2` checks an Ed25519 signature (over the middle segment,
+  before anything is decoded) against your key set, then the account, machine,
+  fingerprint, optional license/product, `suspended`, `iat` and a **required**
+  `ProofMaxAge` (`ProofMaxAge.Unlimited` is an explicit choice). The v1x0 proof
+  below is deprecated: it is permanent and bound to no license or product.
+- **Secrets never print.** Every auth record, `License.Key`, `ValidateByKeyRequest`
+  and `LicenseAttributes` redact their credential in `ToString`, and a
+  transport error on `QueryToken`/`QueryAuth` auth has the query string
+  stripped from its message and inner chain.
+- **Activation fails closed.** `ActivateMachineAsync` deletes the machine it
+  just created on any verdict other than `VALID` and throws
+  (`MachineOverLimitException` for the over-limit codes,
+  `ActivationRejectedException` otherwise). The one exception is
+  `HEARTBEAT_NOT_STARTED`: a machine created a moment ago cannot have pinged
+  yet, so it is kept and the call returns normally — start the heartbeat. A
+  failed rollback is never swallowed: `ActivationRollbackFailedException`
+  (`ACTIVATION_ROLLBACK_FAILED`) carries both the rejection and the delete
+  failure. `CheckOutLicenseAsync`/`CheckOutMachineAsync`
+  default to `encrypt: true` under license-key authentication.
+- **Offline proofs v1x0 are always RSA-2048 PKCS#1 v1.5 / SHA-256**, over a
   recursively alphabetically key-sorted canonical JSON payload
   (`src/Tamga.Sdk/Proof.cs::MachineProof.BuildSignedPayload`,
   `MachineProof.Verify`) — the ordering the server's own serializer produces.
@@ -401,7 +545,7 @@ server's `> 0 && <= 31536000` range check
   rate-limited request using jittered exponential backoff
   (`TamgaTransport.RetryDelay`), preferring a parsed `Retry-After` capped at
   60 seconds (`TamgaTransport.ParseRetryAfter`). Auto-retry is scoped to
-  `GET` plus five safe `POST` actions — `validate`, `validate-key`,
+  `GET` plus seven safe `POST` actions — `validate`, `validate-key`,
   `check-in`, `check-out`, `ping`, `ping-heartbeat`, `reset-heartbeat`
   (`TamgaTransport.IsRetryable`). Creates are deliberately excluded, because a
   repeated `POST /machines` can burn a second seat. Set
@@ -559,14 +703,18 @@ around:
   is set, and that column defaults to `false`, so on a default policy **nothing
   is ever culled** and a machine can sit at `DEAD` indefinitely with its row and
   its seat still there. A later ping revives it.
-- **No response carries a `relationships` object.** Every serializer emits
-  `{ type, id, attributes }` only, on licenses and machines alike, so nothing on
-  a licence or machine read links it to its product, policy, owner or
-  environment. Five properties used to claim otherwise — `License.ProductId`/
-  `PolicyId`/`UserId`/`EnvironmentId` and `Machine.LicenseId` — and always
-  answered `null`. They were `[Obsolete]` from 2.0.0 and **removed in 2.1.0**.
-  Track the ids you activated with yourself, or use the dedicated
-  `GET /licenses/{id}/product` · `/policy` · `/owner` routes.
+- **The license and machine ids are flat signed attributes, not relationships.**
+  No serializer emits a `relationships` object, but the server does send
+  `policy_id`, `product_id`, `owner_id`, `group_id` and `environment_id` on a
+  license and `license_id`, `policy_id`, `owner_id`, `group_id` and
+  `environment_id` on a machine, next to `name` and `status`, and they are
+  signed into every checkout file. `License.ProductId`/`PolicyId`/`OwnerId`/
+  `GroupId`/`EnvironmentId` and `Machine.LicenseId`/`PolicyId`/… are mapped from
+  those attributes. (2.1.0 removed `License.ProductId` and `Machine.LicenseId`
+  after an audit that looked for a `relationships` object, found none and
+  wrongly concluded the ids were never sent; they are back.) A pre-fix server
+  may omit them on online responses — they are nullable there, and required on
+  a verified file.
   `CreateMachineRequest.LicenseId` is a live request field and is unaffected.
 - **`ResetHeartbeatAsync` and `GenerateOfflineProofAsync` always `403` on a
   license key.** Both are role-gated (admin / developer / product token /
@@ -669,7 +817,7 @@ around:
 ## Documentation
 
 - [tamga.sh](https://tamga.sh) — product documentation and the API reference.
-- [`samples/`](samples/) — five runnable end-to-end console programs.
+- [`samples/`](samples/) — six runnable end-to-end console programs.
 - [CONTRIBUTING.md](CONTRIBUTING.md) — local dev setup, build/test commands,
   coding standards.
 - [SECURITY.md](SECURITY.md) — threat model and vulnerability reporting.

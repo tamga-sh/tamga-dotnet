@@ -148,7 +148,7 @@ public sealed class MachineFile
         Certificate = certificate;
     }
 
-    /// <summary>Parses a PEM-wrapped <c>.machine</c> file and enforces the <c>alg</c> grammar, the mandatory <c>+v2</c> marker and the encoding prefix. Does NOT verify the signature and does NOT cross-check the signing suffix against a scheme — that needs the caller's scheme and happens in <see cref="VerifyWithClaims"/>.</summary>
+    /// <summary>Parses a PEM-wrapped <c>.machine</c> file and enforces the <c>alg</c> grammar, the mandatory <c>+v2</c> marker and the encoding prefix. Does NOT verify the signature and does NOT cross-check the signing suffix against a scheme — that needs the caller's scheme and happens in <see cref="VerifyWithClaims(LicenseScheme, ReadOnlySpan{byte}, string, string, long)"/>.</summary>
     /// <exception cref="OfflineFileFormatException">The PEM envelope or inner JSON is malformed.</exception>
     /// <exception cref="UnsupportedAlgorithmException"><c>alg</c> is not <c>&lt;base64|aes-256-gcm&gt;+&lt;signing-suffix&gt;+v2</c> — including every pre-v2 file.</exception>
     public static MachineFile Parse(string pem)
@@ -217,7 +217,7 @@ public sealed class MachineFile
     /// SIGNATURE ONLY. This answers "were these bytes signed by that key", which is a true
     /// statement whatever <c>alg</c> claims. It deliberately does NOT apply the format-v2 gate or
     /// the <c>alg</c> cross-check — those are policy, they live in
-    /// <see cref="VerifyWithClaims"/>, and a caller who wants the whole contract enforced must go
+    /// <see cref="VerifyWithClaims(LicenseScheme, ReadOnlySpan{byte}, string, string, long)"/>, and a caller who wants the whole contract enforced must go
     /// through <see cref="VerifyAndDecrypt(LicenseScheme, ReadOnlySpan{byte}, string, string)"/>
     /// rather than treating a <see langword="true"/> here as "this file is good".
     /// </remarks>
@@ -322,6 +322,39 @@ public sealed class MachineFile
         string fingerprint,
         long nowUnixSeconds)
     {
+        var verified = VerifyCore(scheme, publicKey, licenseKey, fingerprint, new MachineVerifyOptions(), nowUnixSeconds);
+        return (verified.Machine, verified.Claims);
+    }
+
+    /// <summary>
+    /// Verifies the file against one public key and the application's <paramref name="options"/>,
+    /// in this order: signature, encryption requirement, decode, payload shape, plain-file
+    /// fingerprint compare, <c>exp</c>/<c>iat</c>, license/policy. The clock comes from
+    /// <see cref="MachineVerifyOptions.TimeProvider"/>.
+    /// </summary>
+    public VerifiedMachineFile VerifyWithClaims(
+        LicenseScheme scheme,
+        ReadOnlySpan<byte> publicKey,
+        string licenseKey,
+        string fingerprint,
+        MachineVerifyOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        return VerifyCore(scheme, publicKey, licenseKey, fingerprint, options, options.NowUnixSeconds());
+    }
+
+    /// <summary>As <see cref="VerifyWithClaims(LicenseScheme, ReadOnlySpan{byte}, string, string, MachineVerifyOptions)"/>, returning only the machine.</summary>
+    public Machine VerifyAndDecrypt(LicenseScheme scheme, ReadOnlySpan<byte> publicKey, string licenseKey, string fingerprint, MachineVerifyOptions options)
+        => VerifyWithClaims(scheme, publicKey, licenseKey, fingerprint, options).Machine;
+
+    private VerifiedMachineFile VerifyCore(
+        LicenseScheme scheme,
+        ReadOnlySpan<byte> publicKey,
+        string licenseKey,
+        string fingerprint,
+        MachineVerifyOptions options,
+        long nowUnixSeconds)
+    {
         // Up front, before anything is parsed: this scheme has no machine-file verifier and never
         // will. `alg` cannot tell it apart from RSA_2048_PKCS1_SIGN — both serialize to
         // `rsa-sha256` — so the refusal has to come from the caller's own scheme value.
@@ -333,8 +366,7 @@ public sealed class MachineFile
         }
 
         // Only now is `enc` known to be authentic, so only now may any of it be decoded.
-        var payload = ParsePayload(DecodePayloadJson(scheme, licenseKey, fingerprint));
-        return FinishPayload(payload, nowUnixSeconds);
+        return Finish(scheme, licenseKey, fingerprint, options, nowUnixSeconds, key: null);
     }
 
     /// <summary>
@@ -350,11 +382,11 @@ public sealed class MachineFile
     /// the license's scheme (<c>check_out_machine.rs:86-99</c>). For an RSA- or ECDSA-signed file
     /// those are different keys, and the key-set endpoint publishes Ed25519 keys only in any case.
     /// Those schemes raise <see cref="SigningKeyNotApplicableException"/>; verify them with
-    /// <see cref="VerifyWithClaims"/> and that scheme's own public key. Rotation only ever rotates
+    /// <see cref="VerifyWithClaims(LicenseScheme, ReadOnlySpan{byte}, string, string, long)"/> and that scheme's own public key. Rotation only ever rotates
     /// the Ed25519 key, so there is no rotation for them to survive today.
     /// </para>
     /// <para>
-    /// Otherwise identical in contract to <see cref="LicenseFile.VerifyWithKeySet"/>, including
+    /// Otherwise identical in contract to <see cref="LicenseFile.VerifyWithKeySet(SigningKeySet, string, long)"/>, including
     /// the order of work: the signature is checked against every usable key over <c>enc</c>'s
     /// string bytes before anything is split, decoded or decrypted — the same order the
     /// scheme-taking path has always used. The <c>kid</c> is read only when no key verified, to
@@ -382,6 +414,33 @@ public sealed class MachineFile
         SigningKeySet signingKeys,
         string licenseKey,
         string fingerprint,
+        long nowUnixSeconds)
+    {
+        var verified = VerifyWithKeySetCore(scheme, signingKeys, licenseKey, fingerprint, new MachineVerifyOptions(), nowUnixSeconds);
+        return (verified.Machine, verified.Claims, verified.Key!);
+    }
+
+    /// <summary>
+    /// As the key-set overload above, applying the application's <paramref name="options"/> in the
+    /// documented order (see <see cref="VerifyWithClaims(LicenseScheme, ReadOnlySpan{byte}, string, string, MachineVerifyOptions)"/>).
+    /// </summary>
+    public VerifiedMachineFile VerifyWithKeySet(
+        LicenseScheme scheme,
+        SigningKeySet signingKeys,
+        string licenseKey,
+        string fingerprint,
+        MachineVerifyOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        return VerifyWithKeySetCore(scheme, signingKeys, licenseKey, fingerprint, options, options.NowUnixSeconds());
+    }
+
+    private VerifiedMachineFile VerifyWithKeySetCore(
+        LicenseScheme scheme,
+        SigningKeySet signingKeys,
+        string licenseKey,
+        string fingerprint,
+        MachineVerifyOptions options,
         long nowUnixSeconds)
     {
         ArgumentNullException.ThrowIfNull(signingKeys);
@@ -414,9 +473,7 @@ public sealed class MachineFile
         }
 
         // Only now is `enc` known to be authentic, so only now may any of it be decoded.
-        var payload = ParsePayload(DecodePayloadJson(scheme, licenseKey, fingerprint));
-        var (machine, verifiedClaims) = FinishPayload(payload, nowUnixSeconds);
-        return (machine, verifiedClaims, verifiedKey);
+        return Finish(scheme, licenseKey, fingerprint, options, nowUnixSeconds, verifiedKey);
     }
 
     /// <summary>
@@ -437,7 +494,7 @@ public sealed class MachineFile
     }
 
     /// <summary>
-    /// As <see cref="VerifyWithKeySet"/>, using the local clock and returning just the machine.
+    /// As <see cref="VerifyWithKeySet(LicenseScheme, SigningKeySet, string, string, long)"/>, using the local clock and returning just the machine.
     /// </summary>
     /// <param name="scheme">The license's signing scheme. Must be Ed25519.</param>
     /// <param name="signingKeys">The trusted key set.</param>
@@ -511,22 +568,89 @@ public sealed class MachineFile
         return payload;
     }
 
-    /// <summary>Enforces the signed <c>exp</c> claim and maps the resource. Runs only after a signature has verified.</summary>
-    private static (Machine Machine, LicenseFileClaims Claims) FinishPayload(MachineFilePayload payload, long nowUnixSeconds)
+    /// <summary>
+    /// Everything after the signature: encryption requirement, decode, shape, plain-file
+    /// fingerprint compare, time, license/policy. Runs only on a file whose signature verified.
+    /// </summary>
+    private VerifiedMachineFile Finish(
+        LicenseScheme scheme,
+        string licenseKey,
+        string fingerprint,
+        MachineVerifyOptions options,
+        long nowUnixSeconds,
+        SigningKey? key)
     {
+        var isEncrypted = ParseIsEncrypted(Certificate.Alg, scheme);
+        if (options.RequireEncrypted && !isEncrypted)
+        {
+            throw new FileEncryptionRequiredException("Machine file");
+        }
+
+        var jsonBytes = DecodePayloadJson(scheme, licenseKey, fingerprint);
+        var payload = ParsePayload(jsonBytes);
         var meta = payload.Meta!;
+        var machine = Machine.FromResource(payload.Data);
+
+        // An encrypted file already proved the fingerprint by opening: the AES key is derived from
+        // it. A plain one never touched it, so without this a plain .machine copies to any number
+        // of machines.
+        if (!isEncrypted && !string.Equals(machine.Fingerprint, fingerprint, StringComparison.Ordinal))
+        {
+            throw new FingerprintMismatchException();
+        }
+
+        if (options.RequireExpiry && meta.ExpiresAt is null)
+        {
+            throw new ExpiryRequiredException("Machine file");
+        }
 
         // The signature proves the file is authentic. It does not prove it is still valid — that
         // is this check, and skipping it is what made every checked-out machine file permanent.
-        // A file checked out with no `ttl` legitimately carries no `exp` and never expires; that
-        // absence is by design (check_out_machine.rs sets `exp` from `ttl.map(..)`), not an error.
-        // Tolerance is shared with the license-file path on purpose — see the constant's remarks.
-        if (meta.ExpiresAt is { } exp && nowUnixSeconds - LicenseFile.ClockSkewToleranceSeconds > exp)
+        // A file checked out with no `ttl` carries no `exp` and never expires unless the caller
+        // sets RequireExpiry. Tolerance is shared with the license-file path on purpose.
+        if (meta.IssuedAt - LicenseFile.ClockSkewToleranceSeconds > nowUnixSeconds)
         {
-            throw new LicenseFileExpiredException(exp);
+            throw new FileNotYetValidException(meta.IssuedAt);
         }
 
-        return (Machine.FromResource(payload.Data), meta);
+        if (meta.ExpiresAt is { } exp && nowUnixSeconds - LicenseFile.ClockSkewToleranceSeconds > exp)
+        {
+            throw new LicenseFileExpiredException(exp, license: null, claims: meta);
+        }
+
+        // The server signs license_id and policy_id into every machine file it issues. The
+        // repository's server-issued fixtures predate them, so the ids are required only when the
+        // caller asks a question that needs them (and by VerifyLicenseAndMachine).
+        // TODO-MACH-IDS: tighten to "required on every verified .machine" once the server-produced
+        // fixtures are regenerated (contract revision log 2026-12-01, item 8).
+        if (options.ExpectedLicenseId is { } expectedLicense)
+        {
+            RequireSignedId(machine.LicenseId, "license_id");
+            if (machine.LicenseId != expectedLicense)
+            {
+                throw new LicenseMismatchException("The machine file was issued for a different license than the expected one.");
+            }
+        }
+
+        if (options.ExpectedPolicyIds is { } policies)
+        {
+            RequireSignedId(machine.PolicyId, "policy_id");
+            if (!policies.Contains(machine.PolicyId!.Value))
+            {
+                throw new PolicyMismatchException(machine.PolicyId, $"The machine file's policy {machine.PolicyId} is not one of the accepted policies.");
+            }
+        }
+
+        using var document = JsonDocument.Parse(jsonBytes);
+        return new VerifiedMachineFile(machine, meta, document.RootElement.Clone(), key);
+    }
+
+    private static void RequireSignedId(Guid? value, string name)
+    {
+        if (value is null)
+        {
+            throw new OfflineFileFormatException($"Machine file payload is missing the signed '{name}' attribute.");
+        }
     }
 
     private static void RejectJwtRs256(LicenseScheme scheme)

@@ -235,13 +235,38 @@ public sealed class LicenseFile
         string licenseKey,
         long nowUnixSeconds)
     {
+        var verified = VerifyCore(publicKey, licenseKey, new LicenseVerifyOptions(), nowUnixSeconds);
+        return (verified.License, verified.Claims);
+    }
+
+    /// <summary>
+    /// Verifies the file against one public key and the application's <paramref name="options"/>,
+    /// in this order: signature, encryption requirement, decrypt/decode, payload shape, plain-file
+    /// key compare, <c>exp</c>/<c>iat</c>, product/policy, license state, entitlements. Failures in
+    /// the first five never expose payload contents.
+    /// </summary>
+    /// <param name="publicKey">The account's raw 32-byte Ed25519 public key.</param>
+    /// <param name="licenseKey">The license key: derives the AES key for an encrypted file and, for a plain file that carries a key, must equal it.</param>
+    /// <param name="options">What to require; the clock comes from <see cref="LicenseVerifyOptions.TimeProvider"/>.</param>
+    /// <returns>The license, claims and raw verified payload.</returns>
+    public VerifiedLicenseFile VerifyWithClaims(ReadOnlySpan<byte> publicKey, string licenseKey, LicenseVerifyOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        return VerifyCore(publicKey, licenseKey, options, options.NowUnixSeconds());
+    }
+
+    /// <summary>As <see cref="VerifyWithClaims(ReadOnlySpan{byte}, string, LicenseVerifyOptions)"/>, returning only the license.</summary>
+    public License VerifyAndDecrypt(ReadOnlySpan<byte> publicKey, string licenseKey, LicenseVerifyOptions options)
+        => VerifyWithClaims(publicKey, licenseKey, options).License;
+
+    private VerifiedLicenseFile VerifyCore(ReadOnlySpan<byte> publicKey, string licenseKey, LicenseVerifyOptions options, long nowUnixSeconds)
+    {
         if (!Verify(publicKey))
         {
             throw new SignatureVerificationException("License file signature verification failed — the file may be forged or corrupted.");
         }
 
-        var payload = ParsePayload(DecodePayloadJson(licenseKey));
-        return FinishPayload(payload, nowUnixSeconds);
+        return Finish(licenseKey, options, nowUnixSeconds, key: null);
     }
 
     /// <summary>
@@ -298,6 +323,26 @@ public sealed class LicenseFile
         string licenseKey,
         long nowUnixSeconds)
     {
+        var verified = VerifyWithKeySetCore(signingKeys, licenseKey, new LicenseVerifyOptions(), nowUnixSeconds);
+        return (verified.License, verified.Claims, verified.Key!);
+    }
+
+    /// <summary>
+    /// As the key-set overload above, applying the application's <paramref name="options"/> in the
+    /// documented order (see <see cref="VerifyWithClaims(ReadOnlySpan{byte}, string, LicenseVerifyOptions)"/>).
+    /// </summary>
+    public VerifiedLicenseFile VerifyWithKeySet(SigningKeySet signingKeys, string licenseKey, LicenseVerifyOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        return VerifyWithKeySetCore(signingKeys, licenseKey, options, options.NowUnixSeconds());
+    }
+
+    /// <summary>As <see cref="VerifyWithKeySet(SigningKeySet, string, LicenseVerifyOptions)"/>, returning only the license.</summary>
+    public License VerifyAndDecrypt(SigningKeySet signingKeys, string licenseKey, LicenseVerifyOptions options)
+        => VerifyWithKeySet(signingKeys, licenseKey, options).License;
+
+    private VerifiedLicenseFile VerifyWithKeySetCore(SigningKeySet signingKeys, string licenseKey, LicenseVerifyOptions options, long nowUnixSeconds)
+    {
         ArgumentNullException.ThrowIfNull(signingKeys);
 
         // Signature first, against every usable key, over `enc`'s base64 STRING bytes — before a
@@ -321,9 +366,7 @@ public sealed class LicenseFile
         // Only now is `enc` known to be authentic. From here an AES-GCM failure cannot be a
         // forgery — the signature just proved the ciphertext is the server's — so DecryptPayload
         // reports it as LicenseKeyMismatchException.
-        var payload = ParsePayload(DecodePayloadJson(licenseKey));
-        var (license, verifiedClaims) = FinishPayload(payload, nowUnixSeconds);
-        return (license, verifiedClaims, verifiedKey);
+        return Finish(licenseKey, options, nowUnixSeconds, verifiedKey);
     }
 
     /// <summary>
@@ -347,7 +390,7 @@ public sealed class LicenseFile
     }
 
     /// <summary>
-    /// As <see cref="VerifyWithKeySet"/>, using the local clock and returning just the license.
+    /// As <see cref="VerifyWithKeySet(SigningKeySet, string, long)"/>, using the local clock and returning just the license.
     /// </summary>
     /// <param name="signingKeys">The trusted key set.</param>
     /// <param name="licenseKey">The license key, used to derive the AES-256-GCM key for an encrypted file.</param>
@@ -468,23 +511,111 @@ public sealed class LicenseFile
             throw new OfflineFileFormatException("License file payload is missing its 'data' resource.");
         }
 
+        // The server signs both ids into every checkout payload; a verified file without them is
+        // malformed, and accepting one would silently disable the product/policy checks.
+        if (payload.Data.Attributes is not { PolicyId: not null, ProductId: not null })
+        {
+            throw new OfflineFileFormatException("License file payload is missing the signed 'policy_id' or 'product_id' attribute.");
+        }
+
         return payload;
     }
 
-    /// <summary>Enforces the signed <c>exp</c> claim and maps the resource. Runs only after a signature has verified.</summary>
-    private static (License License, LicenseFileClaims Claims) FinishPayload(LicenseFilePayload payload, long nowUnixSeconds)
+    /// <summary>
+    /// Everything after the signature: encryption requirement, decode, shape, key compare,
+    /// product/policy, exp/iat, license state, entitlements — in that order. Runs only on a file whose
+    /// signature has verified.
+    /// </summary>
+    private VerifiedLicenseFile Finish(string licenseKey, LicenseVerifyOptions options, long nowUnixSeconds, SigningKey? key)
     {
+        var isEncrypted = ParseIsEncrypted(Certificate.Alg);
+        if (options.RequireEncrypted && !isEncrypted)
+        {
+            throw new FileEncryptionRequiredException("License file");
+        }
+
+        var jsonBytes = DecodePayloadJson(licenseKey);
+        var payload = ParsePayload(jsonBytes);
         var meta = payload.Meta!;
+
+        // A plain file never touched the license key, so nothing yet ties it to the caller's key.
+        // An encrypted file already did: a wrong key failed AES-GCM above.
+        if (!isEncrypted && payload.Data.Attributes!.Key is { } fileKey && !KeysEqual(fileKey, licenseKey))
+        {
+            throw new LicenseKeyMismatchException("The license file was issued for a different license key than the one supplied.");
+        }
+
+        // Product / policy come BEFORE every time and state check: an expired or suspended file of
+        // another product must say PRODUCT_MISMATCH, so the errors that carry the verified license
+        // (below) can only reach a grace-period handler for a license that passed this step.
+        var license = License.FromResource(payload.Data);
+        if (options.ExpectedProductId is { } expectedProduct && license.ProductId != expectedProduct)
+        {
+            throw new ProductMismatchException(expectedProduct, license.ProductId);
+        }
+
+        if (options.ExpectedPolicyIds is { } policies && (license.PolicyId is not { } policy || !policies.Contains(policy)))
+        {
+            throw new PolicyMismatchException(license.PolicyId, $"The verified license's policy {license.PolicyId} is not one of the accepted policies.");
+        }
+
+        if (options.RequireExpiry && meta.ExpiresAt is null)
+        {
+            throw new ExpiryRequiredException("License file");
+        }
 
         // The signature proves the file is authentic. It does not prove it is still valid — that
         // is this check, and skipping it is what made v1 files permanent.
-        if (meta.ExpiresAt is { } exp && nowUnixSeconds - ClockSkewToleranceSeconds > exp)
+        if (meta.IssuedAt - ClockSkewToleranceSeconds > nowUnixSeconds)
         {
-            throw new LicenseFileExpiredException(exp);
+            throw new FileNotYetValidException(meta.IssuedAt);
         }
 
-        return (License.FromResource(payload.Data), meta);
+        if (meta.ExpiresAt is { } exp && nowUnixSeconds - ClockSkewToleranceSeconds > exp)
+        {
+            throw new LicenseFileExpiredException(exp, license, meta);
+        }
+
+        if (options.EnforceLicenseState)
+        {
+            if (license.Suspended)
+            {
+                throw new LicenseSuspendedException(license, meta);
+            }
+
+            if (license.Expiry is { } expiry && expiry.ToUnixTimeSeconds() + ClockSkewToleranceSeconds < nowUnixSeconds)
+            {
+                throw new LicenseExpiredException(license, meta);
+            }
+        }
+
+        EnforceEntitlements(license, options.RequiredEntitlements);
+
+        using var document = JsonDocument.Parse(jsonBytes);
+        return new VerifiedLicenseFile(license, meta, document.RootElement.Clone(), key);
     }
+
+    private static void EnforceEntitlements(License license, IReadOnlyCollection<string>? required)
+    {
+        if (required is null || required.Count == 0)
+        {
+            return;
+        }
+
+        if (license.Entitlements is not { } held)
+        {
+            throw new EntitlementsUnavailableException();
+        }
+
+        var missing = required.Where(code => !held.Contains(code, StringComparer.Ordinal)).Distinct(StringComparer.Ordinal).ToList();
+        if (missing.Count > 0)
+        {
+            throw new EntitlementsMissingException(missing);
+        }
+    }
+
+    private static bool KeysEqual(string a, string b) =>
+        System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(a), Encoding.UTF8.GetBytes(b));
 
     /// <summary>
     /// How much clock skew is tolerated when checking <c>exp</c>, for BOTH offline file formats.

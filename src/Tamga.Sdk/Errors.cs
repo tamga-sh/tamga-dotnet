@@ -168,7 +168,7 @@ public sealed class FingerprintTakenException : TamgaApiException
     /// </summary>
     /// <remarks>
     /// The server names it exactly when that machine is on the license the request asked for, so
-    /// a non-null value is safe to adopt — <see cref="TamgaClient.ActivateMachineIdempotentAsync"/>
+    /// a non-null value is safe to adopt — <see cref="TamgaClient.ActivateMachineIdempotentAsync(CreateMachineRequest, bool, CancellationToken)"/>
     /// reads it by id instead of searching. <see langword="null"/> means one of: an older server
     /// that sends no <c>meta</c>; a cross-license conflict (never carries one); a component
     /// conflict; or a <c>meta</c> that did not hold a UUID string under <c>machineId</c>. None of
@@ -326,10 +326,26 @@ public sealed class LicenseFileExpiredException : Exception
     /// <summary>The <c>exp</c> claim, seconds since the Unix epoch.</summary>
     public long ExpiresAt { get; }
 
+    /// <summary>
+    /// The verified license, for apps with a grace period. <see langword="null"/> when this exception was built without one (e.g. by a machine file).
+    /// Raised only after the product and policy checks passed, so a file of another product or policy
+    /// never reaches a grace-period handler (it fails with <see cref="ProductMismatchException"/> /
+    /// <see cref="PolicyMismatchException"/> first).
+    /// </summary>
+    public Models.License? License { get; }
+
+    /// <summary>The verified claims. See <see cref="License"/>.</summary>
+    public Models.LicenseFileClaims? Claims { get; }
+
     /// <summary>Constructs the exception for a file that expired at <paramref name="expiresAt"/>.</summary>
     public LicenseFileExpiredException(long expiresAt)
         : base($"License file expired at unix timestamp {expiresAt}.")
         => ExpiresAt = expiresAt;
+
+    /// <summary>Constructs the exception carrying the verified result.</summary>
+    public LicenseFileExpiredException(long expiresAt, Models.License? license, Models.LicenseFileClaims? claims)
+        : this(expiresAt)
+        => (License, Claims) = (license, claims);
 }
 
 /// <summary>
@@ -406,8 +422,10 @@ public sealed class LicenseKeyMismatchException : SignatureVerificationException
 /// <list type="bullet">
 /// <item><description>
 /// A <see cref="SigningKeySelectionException"/> means <b>the file is not necessarily bad</b> — the
-/// key that signed it simply is not in the set. Refresh the key set or ship an application update,
-/// then try again. Locking the customer out here is the bug this exists to prevent.
+/// key that signed it simply is not in the set. A vendor backend refreshes its key set; a client
+/// application ships an update carrying the new public key (it must not merge keys fetched at
+/// runtime — see the trust anchor rule on <see cref="Checkout.SigningKeySet"/>). Locking the
+/// customer out here is the bug this exists to prevent.
 /// </description></item>
 /// <item><description>
 /// A <see cref="SignatureVerificationException"/> from a key-set entry point means no key in the
@@ -454,8 +472,10 @@ public abstract class SigningKeySelectionException : Exception
 /// <b>This is the case that is not a forgery.</b> The file says which key signed it, and that key
 /// is simply absent — a set fetched before the last rotation, a pinned key that has since been
 /// superseded, or a key an operator deleted outright (which is how a <em>compromised</em> key is
-/// retired, and which does invalidate every legitimate file signed with it). Fetch the key set
-/// again, or ship an update carrying the new pinned key, before treating the file as suspect.
+/// retired, and which does invalidate every legitimate file signed with it). In a vendor backend,
+/// fetch the key set again; in a client application, ship an update carrying the new compiled-in
+/// key — never merge keys fetched at runtime into the application's trust anchor. Either way,
+/// do this before treating the file as suspect.
 /// </remarks>
 public sealed class UnknownSigningKeyException : SigningKeySelectionException
 {
@@ -464,8 +484,8 @@ public sealed class UnknownSigningKeyException : SigningKeySelectionException
         : base(
             $"The file is signed by key '{keyId}', which is not in the supplied key set" +
             (availableKeyIds.Count == 0
-                ? " (the key set held no usable key). This is not a signature failure — refresh the key set before treating the file as forged."
-                : $" (had: {string.Join(", ", availableKeyIds)}). This is not a signature failure — refresh the key set before treating the file as forged."),
+                ? " (the key set held no usable key). This is not a signature failure — update the key set (a vendor backend refreshes it; a client application ships a release carrying the new key) before treating the file as forged."
+                : $" (had: {string.Join(", ", availableKeyIds)}). This is not a signature failure — update the key set (a vendor backend refreshes it; a client application ships a release carrying the new key) before treating the file as forged."),
             keyId,
             availableKeyIds)
     {
@@ -603,7 +623,7 @@ public sealed class TamgaInternalServerErrorException : TamgaApiException
 /// through the policy's overage strategy, so under <c>ALLOW_ACCESS</c> or
 /// <c>ALLOW_1_25X_OVERAGE</c> the create still succeeds and the limit surfaces only at validate.
 /// <see cref="EquivalentValidationCode"/> normalizes the two so a caller can dispatch on one value
-/// whichever path it arrived by — see <see cref="TamgaClient.ActivateMachineAsync"/>.
+/// whichever path it arrived by — see <see cref="TamgaClient.ActivateMachineAsync(CreateMachineRequest, bool, CancellationToken)"/>.
 /// </remarks>
 public abstract class TamgaLimitExceededException : TamgaApiException
 {
@@ -722,7 +742,7 @@ public sealed class MeterLimitExceededException : TamgaApiException
 }
 
 /// <summary>
-/// Thrown by <see cref="TamgaClient.ActivateMachineAsync"/> when the create succeeded, license
+/// Thrown by <see cref="TamgaClient.ActivateMachineAsync(CreateMachineRequest, bool, CancellationToken)"/> when the create succeeded, license
 /// validation then answered an over-limit code, and — because <c>deleteOnOverLimit</c> was
 /// <see langword="true"/> — the machine was deleted again. Built client-side; no server error
 /// occurred.
@@ -749,8 +769,8 @@ public sealed class MeterLimitExceededException : TamgaApiException
 /// overage with one value.
 /// </para>
 /// <para>
-/// Only <see cref="TamgaClient.ActivateMachineAsync"/> throws it.
-/// <see cref="TamgaClient.ActivateMachineIdempotentAsync"/> reports the same outcome as
+/// Only <see cref="TamgaClient.ActivateMachineAsync(CreateMachineRequest, bool, CancellationToken)"/> throws it.
+/// <see cref="TamgaClient.ActivateMachineIdempotentAsync(CreateMachineRequest, bool, CancellationToken)"/> reports the same outcome as
 /// <see cref="Models.MachineActivation.RolledBack"/> instead, because its result type has room to
 /// say so.
 /// </para>
@@ -793,6 +813,20 @@ public sealed class MachineOverLimitException : TamgaLimitExceededException
 /// <remarks>Not retryable: it clears only when the license is reinstated, which this SDK's credential cannot do.</remarks>
 public sealed class LicenseSuspendedException : TamgaLicenseAuthException
 {
+    /// <summary>
+    /// The verified license, when this exception came from offline verification (the signature has
+    /// verified, so a caller with a grace period may keep reading the signed limits). <see langword="null"/> for a server answer.
+    /// </summary>
+    public Models.License? License { get; }
+
+    /// <summary>The verified claims, when raised by offline verification; otherwise <see langword="null"/>.</summary>
+    public Models.LicenseFileClaims? Claims { get; }
+
+    /// <summary>Constructs the offline-verification form, carrying the verified result.</summary>
+    public LicenseSuspendedException(Models.License license, Models.LicenseFileClaims claims)
+        : base(new TamgaApiError { Status = 0, Code = "LICENSE_SUSPENDED", Detail = "The verified license is suspended." })
+        => (License, Claims) = (license, claims);
+
     /// <summary>Constructs from a parsed API error.</summary>
     public LicenseSuspendedException(TamgaApiError error) : base(error) { }
 
@@ -812,6 +846,20 @@ public sealed class LicenseSuspendedException : TamgaLicenseAuthException
 /// </remarks>
 public sealed class LicenseExpiredException : TamgaLicenseAuthException
 {
+    /// <summary>
+    /// The verified license, when this exception came from offline verification (the signature has
+    /// verified, so a caller with a grace period may keep reading the signed limits). <see langword="null"/> for a server answer.
+    /// </summary>
+    public Models.License? License { get; }
+
+    /// <summary>The verified claims, when raised by offline verification; otherwise <see langword="null"/>.</summary>
+    public Models.LicenseFileClaims? Claims { get; }
+
+    /// <summary>Constructs the offline-verification form, carrying the verified result.</summary>
+    public LicenseExpiredException(Models.License license, Models.LicenseFileClaims claims)
+        : base(new TamgaApiError { Status = 0, Code = "LICENSE_EXPIRED", Detail = "The verified license has expired." })
+        => (License, Claims) = (license, claims);
+
     /// <summary>Constructs from a parsed API error.</summary>
     public LicenseExpiredException(TamgaApiError error) : base(error) { }
 
@@ -866,7 +914,7 @@ public abstract class TamgaLicenseAuthException : TamgaApiException
 /// </para>
 /// <para>
 /// <see cref="MachineOverLimitException"/> is likewise absent, for the opposite reason: it is
-/// built client-side by <see cref="TamgaClient.ActivateMachineAsync"/> from a validate-time
+/// built client-side by <see cref="TamgaClient.ActivateMachineAsync(CreateMachineRequest, bool, CancellationToken)"/> from a validate-time
 /// <c>meta.code</c>, which is not an error-envelope code.
 /// </para>
 /// </remarks>
@@ -908,6 +956,7 @@ public static class TamgaErrorMapper
         "DISK_LIMIT_EXCEEDED" => new DiskLimitExceededException(error, errorBodyParseFailure),
         "TOO_MANY_PROCESSES" => new TooManyProcessesException(error, errorBodyParseFailure),
         "METER_LIMIT_EXCEEDED" => new MeterLimitExceededException(error, errorBodyParseFailure),
+        "ENCRYPTION_REQUIRED" => new EncryptionRequiredException(error, errorBodyParseFailure),
         "LICENSE_SUSPENDED" => new LicenseSuspendedException(error, errorBodyParseFailure),
         "LICENSE_EXPIRED" => new LicenseExpiredException(error, errorBodyParseFailure),
         "LICENSE_NOT_ALLOWED" => new LicenseNotAllowedException(error, errorBodyParseFailure),

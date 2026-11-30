@@ -82,6 +82,26 @@ public sealed class HeartbeatStatusConverter : JsonConverter<HeartbeatStatus>
 /// <summary>The JSON:API <c>attributes</c> bag for a machine resource.</summary>
 public sealed record MachineAttributes
 {
+    /// <summary>The license this machine is activated against. Always signed into machine files.</summary>
+    [JsonPropertyName("license_id")]
+    public Guid? LicenseId { get; init; }
+
+    /// <summary>The policy of the machine's license. Always signed into machine files.</summary>
+    [JsonPropertyName("policy_id")]
+    public Guid? PolicyId { get; init; }
+
+    /// <summary>The machine's owner, if one is assigned.</summary>
+    [JsonPropertyName("owner_id")]
+    public Guid? OwnerId { get; init; }
+
+    /// <summary>The machine's group, if one is assigned.</summary>
+    [JsonPropertyName("group_id")]
+    public Guid? GroupId { get; init; }
+
+    /// <summary>The environment the machine is isolated to, if any.</summary>
+    [JsonPropertyName("environment_id")]
+    public Guid? EnvironmentId { get; init; }
+
     /// <summary>The machine's fingerprint identifier.</summary>
     [JsonPropertyName("fingerprint")]
     public string? Fingerprint { get; init; }
@@ -150,6 +170,21 @@ public sealed record MachineAttributes
 /// </summary>
 public sealed record Machine
 {
+    /// <summary>The license this machine is activated against. Always present in a verified machine file; may be absent on an online response from an older server.</summary>
+    public Guid? LicenseId { get; init; }
+
+    /// <summary>The policy of the machine's license.</summary>
+    public Guid? PolicyId { get; init; }
+
+    /// <summary>The machine's owner, if one is assigned.</summary>
+    public Guid? OwnerId { get; init; }
+
+    /// <summary>The machine's group, if one is assigned.</summary>
+    public Guid? GroupId { get; init; }
+
+    /// <summary>The environment the machine is isolated to, if any.</summary>
+    public Guid? EnvironmentId { get; init; }
+
     /// <summary>The machine's unique ID.</summary>
     public Guid Id { get; init; }
 
@@ -240,12 +275,10 @@ public sealed record Machine
 
     /// <summary>Flattens a raw JSON:API machine resource into a <see cref="Machine"/>. Shared by <see cref="TamgaClient"/> and <see cref="Checkout.MachineFile"/>.</summary>
     /// <remarks>
-    /// Deliberately does not read <c>data.relationships</c>: the server never emits one on a
-    /// machine response. A <c>LicenseId</c> property used to be populated from it; it was always
-    /// <see langword="null"/>, was marked <c>[Obsolete]</c> in 2.0.0 and removed in 2.1.0 — same
-    /// defect, same history and same handling as <see cref="License"/>'s four relationship ids.
-    /// Track the license id you activated with on your own side, or pass it back through
-    /// <see cref="CreateMachineRequest.LicenseId"/>, which is a live REQUEST field and unrelated.
+    /// Does not read <c>data.relationships</c>: the server emits none on a machine. The ids
+    /// (<c>license_id</c>, <c>policy_id</c>, <c>owner_id</c>, <c>group_id</c>, <c>environment_id</c>)
+    /// are FLAT attributes and are mapped from there. (2.1.0 removed <c>LicenseId</c> on the
+    /// mistaken premise that the server sends no ids; it is restored here.)
     /// </remarks>
     public static Machine FromResource(JsonApiResource<MachineAttributes> resource)
     {
@@ -253,6 +286,11 @@ public sealed record Machine
         return new Machine
         {
             Id = resource.Id,
+            LicenseId = attrs.LicenseId,
+            PolicyId = attrs.PolicyId,
+            OwnerId = attrs.OwnerId,
+            GroupId = attrs.GroupId,
+            EnvironmentId = attrs.EnvironmentId,
             Fingerprint = attrs.Fingerprint,
             Name = attrs.Name,
             Ip = attrs.Ip,
@@ -364,7 +402,7 @@ public sealed record UpdateMachineRequest
 }
 
 /// <summary>
-/// The outcome of <see cref="TamgaClient.ActivateMachineIdempotentAsync"/>: the machine that is
+/// The outcome of <see cref="TamgaClient.ActivateMachineIdempotentAsync(CreateMachineRequest, bool, CancellationToken)"/>: the machine that is
 /// now activated (or was, see <see cref="RolledBack"/>), the license verdict, and whether the
 /// machine already existed.
 /// </summary>
@@ -393,7 +431,7 @@ public sealed record MachineActivation
     ///
     /// It is also the flag that suppresses the over-limit rollback: a machine this call did not
     /// create is never deleted, however the validation comes back. See
-    /// <see cref="TamgaClient.ActivateMachineIdempotentAsync"/>.
+    /// <see cref="TamgaClient.ActivateMachineIdempotentAsync(CreateMachineRequest, bool, CancellationToken)"/>.
     /// </remarks>
     public bool AlreadyActivated { get; init; }
 
@@ -408,7 +446,7 @@ public sealed record MachineActivation
     /// answers <c>404</c>. Never <see langword="true"/> together with
     /// <see cref="AlreadyActivated"/> — an adopted machine is never deleted. This is the one place
     /// the SDK returns a deleted machine rather than throwing:
-    /// <see cref="TamgaClient.ActivateMachineAsync"/> throws
+    /// <see cref="TamgaClient.ActivateMachineAsync(CreateMachineRequest, bool, CancellationToken)"/> throws
     /// <see cref="MachineOverLimitException"/> for the same outcome because a tuple has nowhere to
     /// say it. Not <c>required</c>, so a caller constructing this record on 2.1.1 still compiles.
     /// </remarks>

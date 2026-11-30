@@ -70,12 +70,13 @@ public sealed record MachineFileFixture
 public class MachineFileFixtureTests
 {
     /// <summary>
-    /// A clock far before any fixture's <c>exp</c>, so a case that is not about expiry never
-    /// trips the expiry gate. Expiry gets its own cases below, driven off each file's own signed
-    /// <c>exp</c> claim — never off <c>DateTimeOffset.UtcNow</c>, which would make the suite a
-    /// time bomb that goes red the moment the fixtures age past their TTL.
+    /// Every fixture was issued at this instant, and the always-on <c>iat</c> sanity check refuses
+    /// a clock earlier than that (minus 60 s) — so the old "clock 0" shortcut no longer opens a
+    /// file. At this instant the live fixtures (exp = iat + 3600) are valid and the expired ones
+    /// (exp = iat - 3600) are expired. Never <c>DateTimeOffset.UtcNow</c>: that would make the
+    /// suite a time bomb that goes red the moment the fixtures age past their TTL.
     /// </summary>
-    private const long ClockBeforeAnyExpiry = 0;
+    private const long ClockAtIssue = 1787279069;
 
     /// <summary>The clock-skew tolerance the SDK allows on <c>exp</c>, mirrored here to pin the boundary.</summary>
     private const long SkewToleranceSeconds = 60;
@@ -115,15 +116,22 @@ public class MachineFileFixtureTests
 
         Assert.True(file.Verify(scheme, publicKey), $"{name}: signature did not verify against the server-issued public key.");
 
-        var (machine, claims) = file.VerifyWithClaims(
-            scheme,
-            publicKey,
-            fixture.LicenseKey ?? string.Empty,
-            fixture.Fingerprint,
-            ClockBeforeAnyExpiry);
-
-        Assert.Equal(fixture.Fingerprint, machine.Fingerprint);
-        Assert.NotEqual(Guid.Empty, machine.Id);
+        LicenseFileClaims claims;
+        if (fixture.Expired)
+        {
+            // The server issued this one already expired, so the pipeline must refuse it — as
+            // expired, carrying the verified claims, not as forged.
+            claims = Assert.Throws<LicenseFileExpiredException>(() => file.VerifyWithClaims(
+                scheme, publicKey, fixture.LicenseKey ?? string.Empty, fixture.Fingerprint, ClockAtIssue)).Claims!;
+        }
+        else
+        {
+            Machine machine;
+            (machine, claims) = file.VerifyWithClaims(
+                scheme, publicKey, fixture.LicenseKey ?? string.Empty, fixture.Fingerprint, ClockAtIssue);
+            Assert.Equal(fixture.Fingerprint, machine.Fingerprint);
+            Assert.NotEqual(Guid.Empty, machine.Id);
+        }
 
         // M3: the signed meta claims exist and are surfaced. `kid` is the cross-check against the
         // manifest — a wrong one means the fixture was signed by a different key than advertised.
@@ -190,8 +198,13 @@ public class MachineFileFixtureTests
         var scheme = ParseScheme(fixture.Scheme);
         var publicKey = Convert.FromBase64String(fixture.PublicKeyB64);
 
-        if (ClaimsOf(file, fixture).ExpiresAt is not { } exp)
+        var issuedAt = ClaimsOf(file, fixture).IssuedAt;
+        if (ClaimsOf(file, fixture).ExpiresAt is not { } exp || exp < issuedAt)
         {
+            // A server-issued ALREADY-EXPIRED file has exp < iat, and the always-on iat check
+            // refuses any clock before iat - 60, so no clock reaches exp + 60 without also being
+            // after iat: the boundary cannot be probed on it. The live fixtures cover every
+            // scheme's boundary.
             // A checkout made with no TTL legitimately produces a file with no `exp` that never
             // expires. Absence is not an error — there is simply no boundary to probe.
             return;
@@ -340,7 +353,7 @@ public class MachineFileFixtureTests
         var publicKey = Convert.FromBase64String(fixture.PublicKeyB64);
 
         var ex = Assert.Throws<LicenseKeyMismatchException>(() => file.VerifyAndDecrypt(
-            scheme, publicKey, fixture.LicenseKey ?? string.Empty, fixture.Fingerprint + "-wrong", ClockBeforeAnyExpiry));
+            scheme, publicKey, fixture.LicenseKey ?? string.Empty, fixture.Fingerprint + "-wrong", ClockAtIssue));
         Assert.IsAssignableFrom<SignatureVerificationException>(ex);
     }
 
@@ -354,7 +367,7 @@ public class MachineFileFixtureTests
         var publicKey = Convert.FromBase64String(fixture.PublicKeyB64);
 
         var ex = Assert.Throws<LicenseKeyMismatchException>(() => file.VerifyAndDecrypt(
-            scheme, publicKey, (fixture.LicenseKey ?? string.Empty) + "-wrong", fixture.Fingerprint, ClockBeforeAnyExpiry));
+            scheme, publicKey, (fixture.LicenseKey ?? string.Empty) + "-wrong", fixture.Fingerprint, ClockAtIssue));
         Assert.IsAssignableFrom<SignatureVerificationException>(ex);
     }
 
@@ -420,14 +433,26 @@ public class MachineFileFixtureTests
         Convert.FromBase64String(fixture.PublicKeyB64),
         fixture.LicenseKey ?? string.Empty,
         fixture.Fingerprint,
-        ClockBeforeAnyExpiry);
+        ClockAtIssue);
 
-    private static LicenseFileClaims ClaimsOf(MachineFile file, MachineFileFixture fixture) => file.VerifyWithClaims(
-        ParseScheme(fixture.Scheme),
-        Convert.FromBase64String(fixture.PublicKeyB64),
-        fixture.LicenseKey ?? string.Empty,
-        fixture.Fingerprint,
-        ClockBeforeAnyExpiry).Claims;
+    private static LicenseFileClaims ClaimsOf(MachineFile file, MachineFileFixture fixture)
+    {
+        try
+        {
+            return file.VerifyWithClaims(
+                ParseScheme(fixture.Scheme),
+                Convert.FromBase64String(fixture.PublicKeyB64),
+                fixture.LicenseKey ?? string.Empty,
+                fixture.Fingerprint,
+                ClockAtIssue).Claims;
+        }
+        catch (LicenseFileExpiredException ex) when (fixture.Expired)
+        {
+            // Only a fixture the server issued already expired may be read this way; a live one
+            // that throws expired is a regression and must surface.
+            return ex.Claims!;
+        }
+    }
 
     private static TheoryData<string> Names(Func<MachineFileFixture, bool> predicate)
     {
