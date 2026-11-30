@@ -227,6 +227,20 @@ public class LicenseFileTests
         Assert.Throws<OfflineFileFormatException>(() => LicenseFile.Parse(overlapping));
     }
 
+    [Theory]
+    [InlineData("{\"enc\":\"AAAA\",\"sig\":\"AAAA\",\"alg\":null}")]
+    [InlineData("{\"enc\":null,\"sig\":\"AAAA\",\"alg\":\"base64+ed25519+v2\"}")]
+    [InlineData("{\"enc\":\"AAAA\",\"sig\":null,\"alg\":\"base64+ed25519+v2\"}")]
+    public void Parse_Throws_OfflineFileFormatException_NotNullReferenceException_OnNullCertificateField(string certJson)
+    {
+        // An explicit JSON null binds into a non-nullable string on net8.0 (System.Text.Json does
+        // not enforce nullable annotations there) and used to escape as an untyped
+        // NullReferenceException from the alg parser or from Convert.FromBase64String.
+        var pem = WrapPem(certJson);
+        var ex = Record.Exception(() => LicenseFile.Parse(pem).Verify(new byte[32]));
+        Assert.IsType<OfflineFileFormatException>(ex);
+    }
+
     [Fact]
     public void VerifyAndDecrypt_Throws_WhenSignatureInvalid()
     {
