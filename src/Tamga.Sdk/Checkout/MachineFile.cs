@@ -179,6 +179,13 @@ public sealed class MachineFile
             throw new OfflineFileFormatException("Machine file certificate JSON was null.");
         }
 
+        // `required` only rejects an ABSENT member; an explicit JSON null still binds into these
+        // non-nullable strings on net8.0 and would surface later as an untyped exception.
+        if (cert.Enc is null || cert.Sig is null || cert.Alg is null)
+        {
+            throw new OfflineFileFormatException("Machine file certificate is missing 'enc', 'sig' or 'alg'.");
+        }
+
         // The format gate — grammar, +v2 marker, encoding prefix — before any scheme, key or
         // signature is known. The signing-suffix cross-check needs the caller's scheme and stays
         // on the verifying path (audit D17).
@@ -493,6 +500,12 @@ public sealed class MachineFile
         {
             throw new OfflineFileFormatException(
                 "Machine file payload is missing the signed 'meta' claims (this looks like a pre-v2 file).");
+        }
+
+        // An explicit `"data": null` binds despite `required`; only the server's key can sign one.
+        if (payload.Data is null)
+        {
+            throw new OfflineFileFormatException("Machine file payload is missing its 'data' resource.");
         }
 
         return payload;

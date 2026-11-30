@@ -134,6 +134,13 @@ public sealed class LicenseFile
             throw new OfflineFileFormatException("License file certificate JSON was null.");
         }
 
+        // `required` only rejects an ABSENT member; an explicit JSON null still binds into these
+        // non-nullable strings on net8.0 and would surface later as an untyped exception.
+        if (cert.Enc is null || cert.Sig is null || cert.Alg is null)
+        {
+            throw new OfflineFileFormatException("License file certificate is missing 'enc', 'sig' or 'alg'.");
+        }
+
         // The format gate, before any verifier exists to run. Result discarded: the same parser
         // decides plain-vs-encrypted later, from the same string.
         _ = ParseIsEncrypted(cert.Alg);
@@ -453,6 +460,12 @@ public sealed class LicenseFile
         {
             throw new OfflineFileFormatException(
                 "License file payload is missing the signed 'meta' claims (this looks like a pre-v2 file).");
+        }
+
+        // An explicit `"data": null` binds despite `required`; only the server's key can sign one.
+        if (payload.Data is null)
+        {
+            throw new OfflineFileFormatException("License file payload is missing its 'data' resource.");
         }
 
         return payload;

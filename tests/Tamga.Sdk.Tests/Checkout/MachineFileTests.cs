@@ -102,6 +102,17 @@ public class MachineFileTests
 
     // ── Payload parsing, on files that DID verify ────────────────────────────
 
+    [Theory]
+    [InlineData("{\"data\":null,\"meta\":{\"iat\":1,\"jti\":\"j\",\"kid\":\"k\"}}")]
+    public void VerifyAndDecrypt_RejectsNullPayloadData_AfterAValidSignature(string payloadJson)
+    {
+        var file = ParseSignedPlain(payloadJson, alreadyBase64: false, out var publicKey);
+
+        var ex = Record.Exception(() => file.VerifyAndDecrypt(LicenseScheme.Ed25519Sign, publicKey, "k", "fp", IssuedAt));
+
+        Assert.IsType<OfflineFileFormatException>(ex);
+    }
+
     [Fact]
     public void VerifyAndDecrypt_RejectsAPayloadThatIsNotJson()
     {
@@ -439,6 +450,21 @@ public class MachineFileTests
 
         Assert.Throws<UnsupportedAlgorithmException>(() =>
             file.VerifyAndDecrypt(LicenseScheme.Ed25519Sign, publicKey, "k", "fp", IssuedAt));
+    }
+
+    [Theory]
+    [InlineData("{\"enc\":\"AAAA\",\"sig\":\"AAAA\",\"alg\":null}")]
+    [InlineData("{\"enc\":null,\"sig\":\"AAAA\",\"alg\":\"base64+ed25519+v2\"}")]
+    [InlineData("{\"enc\":\"AAAA\",\"sig\":null,\"alg\":\"base64+ed25519+v2\"}")]
+    public void Parse_Throws_OfflineFileFormatException_NotNullReferenceException_OnNullCertificateField(string certJson)
+    {
+        // An explicit JSON null binds into a non-nullable string on net8.0 (System.Text.Json does
+        // not enforce nullable annotations there) and used to escape as an untyped exception.
+        var body = Convert.ToBase64String(Encoding.UTF8.GetBytes(certJson));
+        var pem = $"-----BEGIN MACHINE FILE-----\n{body}\n-----END MACHINE FILE-----";
+
+        var ex = Record.Exception(() => MachineFile.Parse(pem).VerifyAndDecrypt(LicenseScheme.Ed25519Sign, new byte[32], "k", "fp", IssuedAt));
+        Assert.IsType<OfflineFileFormatException>(ex);
     }
 
     [Fact]
