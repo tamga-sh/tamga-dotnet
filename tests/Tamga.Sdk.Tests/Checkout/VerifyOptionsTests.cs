@@ -367,6 +367,18 @@ public class VerifyOptionsTests
     }
 
     [Fact]
+    public void VerifyLicenseAndMachine_RejectsAnEncryptedMachineFileWhoseSignedFingerprintDiffers()
+    {
+        using var b = new OfflineFileBuilder();
+
+        // Decrypts (the key derives from the caller's fingerprint) but names another machine inside.
+        Assert.Throws<FingerprintMismatchException>(() => OfflineFiles.VerifyLicenseAndMachine(
+            b.LicensePem(b.LicensePayload(), true),
+            b.MachinePem(b.MachinePayload(a => a["fingerprint"] = "some-other-machine"), true),
+            OfflineFileBuilder.LicenseKey, OfflineFileBuilder.Fingerprint, b.KeySet, Strict(Now)));
+    }
+
+    [Fact]
     public void VerifyLicenseAndMachine_RejectsAnotherFingerprint()
     {
         using var b = new OfflineFileBuilder();

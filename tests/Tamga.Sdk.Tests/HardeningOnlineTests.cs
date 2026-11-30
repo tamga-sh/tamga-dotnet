@@ -569,4 +569,77 @@ public class HardeningOnlineTests
         Assert.Contains(ex.InnerExceptions, e => e is ResponseSignatureMissingException);
         Assert.Contains(ex.InnerExceptions, e => e is TamgaInternalServerErrorException);
     }
+
+    [Theory]
+    [InlineData("sig1=(\"@status\");created=1;keyid=\"0123456789abcdef\";alg=\"ed25519\";nonce=\"abcdefghijklmnopqrstuvwxyz012345\"", "sig1=:AAAA:")]
+    [InlineData(null, "not-a-signature-header")]
+    [InlineData(null, "sig1=:!!!notbase64!!!:")]
+    public async Task AMalformedSignatureHeader_IsInvalid(string? inputOverride, string signature)
+    {
+        using var signer = new TestSigner();
+        var nonce = "abcdefghijklmnopqrstuvwxyz012345";
+        var licenseId = Guid.NewGuid();
+        var body = Validation(licenseId, Product, Policy);
+        var handler = new MockHttpMessageHandler();
+        handler.Enqueue(_ =>
+        {
+            var response = signer.Sign("POST", "/v1/accounts/acct-1/licenses/actions/validate-key", nonce, body, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+            response.Headers.Remove("Signature");
+            response.Headers.TryAddWithoutValidation("Signature", signature);
+            if (inputOverride is not null)
+            {
+                response.Headers.Remove("Signature-Input");
+                response.Headers.TryAddWithoutValidation("Signature-Input", inputOverride);
+            }
+
+            return response;
+        });
+        var options = new TamgaClientOptions
+        {
+            AccountId = "acct-1",
+            BaseUrl = "https://api.tamga.test",
+            ResponseSigning = new ResponseSigningOptions(Tamga.Sdk.Checkout.SigningKeySet.FromPublicKeys(signer.PublicKeyB64), Require: true),
+            NonceFactory = () => nonce,
+        };
+        using var client = new TamgaClient(options, new HttpClient(handler));
+
+        await Assert.ThrowsAsync<ResponseSignatureInvalidException>(() => client.ValidateByKeyAsync("K"));
+    }
+
+    [Theory]
+    [InlineData("not json at all")]
+    [InlineData("[]")]
+    [InlineData("{\"data\":{},\"meta\":{\"valid\":true}}")]
+    public async Task ASignedBodyWithoutAReadableTimestamp_IsInvalid(string body)
+    {
+        using var signer = new TestSigner();
+        const string nonce = "abcdefghijklmnopqrstuvwxyz012345";
+        var handler = new MockHttpMessageHandler();
+        handler.Enqueue(_ => signer.Sign("POST", "/v1/accounts/acct-1/licenses/actions/validate-key", nonce, body, DateTimeOffset.UtcNow.ToUnixTimeSeconds()));
+        var options = new TamgaClientOptions
+        {
+            AccountId = "acct-1",
+            BaseUrl = "https://api.tamga.test",
+            ResponseSigning = new ResponseSigningOptions(Tamga.Sdk.Checkout.SigningKeySet.FromPublicKeys(signer.PublicKeyB64), Require: true),
+            NonceFactory = () => nonce,
+        };
+        using var client = new TamgaClient(options, new HttpClient(handler));
+
+        await Assert.ThrowsAsync<ResponseSignatureInvalidException>(() => client.ValidateByKeyAsync("K"));
+    }
+
+    [Fact]
+    public async Task ActivateIdempotent_CarriesBothFailures_WhenAnOverLimitRollbackFails()
+    {
+        var (client, handler) = MakeClient();
+        var licenseId = Guid.NewGuid();
+        handler.Enqueue(HttpStatusCode.OK, MachineJson(Guid.NewGuid()));
+        handler.Enqueue(HttpStatusCode.OK, Validation(licenseId, Product, Policy, "TOO_MANY_MACHINES", valid: false));
+        handler.Enqueue(HttpStatusCode.InternalServerError, """{"errors":[{"status":"500","code":"INTERNAL_SERVER_ERROR","detail":"boom"}]}""");
+
+        var ex = await Assert.ThrowsAsync<ActivationRejectedException>(() =>
+            client.ActivateMachineIdempotentAsync(new CreateMachineRequest { Fingerprint = "fp-1", LicenseId = licenseId }));
+
+        Assert.IsType<TamgaInternalServerErrorException>(ex.RollbackException);
+    }
 }
