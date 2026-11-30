@@ -1,5 +1,17 @@
 # Changelog
 
+## [2.2.0](https://github.com/tamga-sh/tamga-dotnet/compare/v2.1.3...v2.2.0) (2026-11-30)
+
+
+### Features
+
+* **security:** product-aware offline verification, signed responses, proof v2 and secret redaction ([#54](https://github.com/tamga-sh/tamga-dotnet/issues/54)) ([40a53f9](https://github.com/tamga-sh/tamga-dotnet/commit/40a53f989b539e6b68782bdcd316143dd8ba16fb))
+
+
+### Bug Fixes
+
+* **deps:** bump MinVer 8 and test tooling, reject null offline-file fields ([#52](https://github.com/tamga-sh/tamga-dotnet/issues/52)) ([fec4809](https://github.com/tamga-sh/tamga-dotnet/commit/fec4809a6c55e54cc3623752b4a0d716dc45be11))
+
 ## [2.1.3](https://github.com/tamga-sh/tamga-dotnet/compare/v2.1.2...v2.1.3) (2026-09-12)
 
 
