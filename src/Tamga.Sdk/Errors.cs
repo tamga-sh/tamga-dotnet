@@ -326,10 +326,21 @@ public sealed class LicenseFileExpiredException : Exception
     /// <summary>The <c>exp</c> claim, seconds since the Unix epoch.</summary>
     public long ExpiresAt { get; }
 
+    /// <summary>The verified license, for apps with a grace period. <see langword="null"/> when this exception was built without one (e.g. by a machine file).</summary>
+    public Models.License? License { get; }
+
+    /// <summary>The verified claims. See <see cref="License"/>.</summary>
+    public Models.LicenseFileClaims? Claims { get; }
+
     /// <summary>Constructs the exception for a file that expired at <paramref name="expiresAt"/>.</summary>
     public LicenseFileExpiredException(long expiresAt)
         : base($"License file expired at unix timestamp {expiresAt}.")
         => ExpiresAt = expiresAt;
+
+    /// <summary>Constructs the exception carrying the verified result.</summary>
+    public LicenseFileExpiredException(long expiresAt, Models.License? license, Models.LicenseFileClaims? claims)
+        : this(expiresAt)
+        => (License, Claims) = (license, claims);
 }
 
 /// <summary>
@@ -793,6 +804,20 @@ public sealed class MachineOverLimitException : TamgaLimitExceededException
 /// <remarks>Not retryable: it clears only when the license is reinstated, which this SDK's credential cannot do.</remarks>
 public sealed class LicenseSuspendedException : TamgaLicenseAuthException
 {
+    /// <summary>
+    /// The verified license, when this exception came from offline verification (the signature has
+    /// verified, so a caller with a grace period may keep reading the signed limits). <see langword="null"/> for a server answer.
+    /// </summary>
+    public Models.License? License { get; }
+
+    /// <summary>The verified claims, when raised by offline verification; otherwise <see langword="null"/>.</summary>
+    public Models.LicenseFileClaims? Claims { get; }
+
+    /// <summary>Constructs the offline-verification form, carrying the verified result.</summary>
+    public LicenseSuspendedException(Models.License license, Models.LicenseFileClaims claims)
+        : base(new TamgaApiError { Status = 0, Code = "LICENSE_SUSPENDED", Detail = "The verified license is suspended." })
+        => (License, Claims) = (license, claims);
+
     /// <summary>Constructs from a parsed API error.</summary>
     public LicenseSuspendedException(TamgaApiError error) : base(error) { }
 
@@ -812,6 +837,20 @@ public sealed class LicenseSuspendedException : TamgaLicenseAuthException
 /// </remarks>
 public sealed class LicenseExpiredException : TamgaLicenseAuthException
 {
+    /// <summary>
+    /// The verified license, when this exception came from offline verification (the signature has
+    /// verified, so a caller with a grace period may keep reading the signed limits). <see langword="null"/> for a server answer.
+    /// </summary>
+    public Models.License? License { get; }
+
+    /// <summary>The verified claims, when raised by offline verification; otherwise <see langword="null"/>.</summary>
+    public Models.LicenseFileClaims? Claims { get; }
+
+    /// <summary>Constructs the offline-verification form, carrying the verified result.</summary>
+    public LicenseExpiredException(Models.License license, Models.LicenseFileClaims claims)
+        : base(new TamgaApiError { Status = 0, Code = "LICENSE_EXPIRED", Detail = "The verified license has expired." })
+        => (License, Claims) = (license, claims);
+
     /// <summary>Constructs from a parsed API error.</summary>
     public LicenseExpiredException(TamgaApiError error) : base(error) { }
 
@@ -908,6 +947,7 @@ public static class TamgaErrorMapper
         "DISK_LIMIT_EXCEEDED" => new DiskLimitExceededException(error, errorBodyParseFailure),
         "TOO_MANY_PROCESSES" => new TooManyProcessesException(error, errorBodyParseFailure),
         "METER_LIMIT_EXCEEDED" => new MeterLimitExceededException(error, errorBodyParseFailure),
+        "ENCRYPTION_REQUIRED" => new EncryptionRequiredException(error, errorBodyParseFailure),
         "LICENSE_SUSPENDED" => new LicenseSuspendedException(error, errorBodyParseFailure),
         "LICENSE_EXPIRED" => new LicenseExpiredException(error, errorBodyParseFailure),
         "LICENSE_NOT_ALLOWED" => new LicenseNotAllowedException(error, errorBodyParseFailure),

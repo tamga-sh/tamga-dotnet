@@ -45,7 +45,7 @@ public sealed record CheckoutFileAttributes
     /// GOTCHA: envelope metadata only — this field is not signed and is not re-checked
     /// server-side on later validation. For a <c>.lic</c> file the binding expiry is the
     /// <c>exp</c> claim inside the signed payload, enforced by
-    /// <see cref="Checkout.LicenseFile.VerifyWithClaims"/>; treat this value as a display/planning
+    /// <see cref="Checkout.LicenseFile.VerifyWithClaims(ReadOnlySpan{byte}, string, long)"/>; treat this value as a display/planning
     /// hint, not a control.
     /// </summary>
     [JsonPropertyName("ttl")]

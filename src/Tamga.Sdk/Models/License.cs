@@ -99,9 +99,65 @@ public sealed record Scope
     public string? Checksum { get; init; }
 }
 
-/// <summary>The JSON:API <c>attributes</c> bag for a license resource — all 19 attributes the server emits.</summary>
+/// <summary>The JSON:API <c>attributes</c> bag for a license resource.</summary>
+/// <remarks>
+/// The ids (<c>policy_id</c>, <c>product_id</c>, <c>owner_id</c>, <c>group_id</c>,
+/// <c>environment_id</c>) are flat signed attributes, not JSON:API relationships — the server
+/// serializes them next to <c>name</c> and <c>status</c> (<c>licenses/serializer.rs</c>).
+/// </remarks>
 public sealed record LicenseAttributes
 {
+    /// <summary>The policy this license belongs to. Always signed into checkout files.</summary>
+    [JsonPropertyName("policy_id")]
+    public Guid? PolicyId { get; init; }
+
+    /// <summary>The product this license belongs to. Always signed into checkout files.</summary>
+    [JsonPropertyName("product_id")]
+    public Guid? ProductId { get; init; }
+
+    /// <summary>The license's owner, if one is assigned.</summary>
+    [JsonPropertyName("owner_id")]
+    public Guid? OwnerId { get; init; }
+
+    /// <summary>The license's group, if one is assigned.</summary>
+    [JsonPropertyName("group_id")]
+    public Guid? GroupId { get; init; }
+
+    /// <summary>The environment the license is isolated to, if any.</summary>
+    [JsonPropertyName("environment_id")]
+    public Guid? EnvironmentId { get; init; }
+
+    /// <summary>The license's own core cap, if set.</summary>
+    [JsonPropertyName("max_cores")]
+    public int? MaxCores { get; init; }
+
+    /// <summary>The license's own memory cap in megabytes, if set.</summary>
+    [JsonPropertyName("max_memory")]
+    public long? MaxMemory { get; init; }
+
+    /// <summary>The license's own disk cap in megabytes, if set.</summary>
+    [JsonPropertyName("max_disk")]
+    public long? MaxDisk { get; init; }
+
+    /// <summary>The license's own process cap, if set.</summary>
+    [JsonPropertyName("max_processes")]
+    public int? MaxProcesses { get; init; }
+
+    /// <summary>
+    /// Entitlement codes, sorted ascending. Present only in checkout payloads signed by a server
+    /// that supports it; <see langword="null"/> otherwise.
+    /// </summary>
+    [JsonPropertyName("entitlements")]
+    public string[]? Entitlements { get; init; }
+
+    private bool PrintMembers(System.Text.StringBuilder builder)
+    {
+        builder.Append("Name = ").Append(Name)
+            .Append(", Key = ").Append(Key is null ? "null" : "***")
+            .Append(", Status = ").Append(Status);
+        return true;
+    }
+
     /// <summary>The license's display name, if one was set.</summary>
     [JsonPropertyName("name")]
     public string? Name { get; init; }
@@ -257,6 +313,53 @@ public sealed record License
     /// <summary>Arbitrary key/value metadata attached to the license.</summary>
     public IReadOnlyDictionary<string, JsonElement>? Metadata { get; init; }
 
+    /// <summary>The policy this license belongs to. Always present in a verified file; may be absent on an online response from an older server.</summary>
+    public Guid? PolicyId { get; init; }
+
+    /// <summary>The product this license belongs to. Pin it with <c>TamgaClientOptions.ProductId</c> or <see cref="Checkout.LicenseVerifyOptions.ExpectedProductId"/>.</summary>
+    public Guid? ProductId { get; init; }
+
+    /// <summary>The license's owner, if one is assigned.</summary>
+    public Guid? OwnerId { get; init; }
+
+    /// <summary>The license's group, if one is assigned.</summary>
+    public Guid? GroupId { get; init; }
+
+    /// <summary>The environment the license is isolated to, if any.</summary>
+    public Guid? EnvironmentId { get; init; }
+
+    /// <summary>The license's own core cap, if set.</summary>
+    public int? MaxCores { get; init; }
+
+    /// <summary>The license's own memory cap in megabytes, if set.</summary>
+    public long? MaxMemory { get; init; }
+
+    /// <summary>The license's own disk cap in megabytes, if set.</summary>
+    public long? MaxDisk { get; init; }
+
+    /// <summary>The license's own process cap, if set.</summary>
+    public int? MaxProcesses { get; init; }
+
+    /// <summary>
+    /// The signed entitlement codes (sorted ascending), or <see langword="null"/> when the file or
+    /// response carried none — an older server, or an ordinary (non-checkout) response. Gate on
+    /// these, never on unsigned <c>included</c> entitlements.
+    /// </summary>
+    public IReadOnlyList<string>? Entitlements { get; init; }
+
+    // Positional-style ToString would print Key; a licence key in a log line is a credential in a
+    // log line. Printed members are deliberately a short, non-sensitive subset.
+    private bool PrintMembers(System.Text.StringBuilder builder)
+    {
+        builder.Append("Id = ").Append(Id)
+            .Append(", Name = ").Append(Name)
+            .Append(", Key = ").Append(Key is null ? "null" : "***")
+            .Append(", Status = ").Append(Status)
+            .Append(", ProductId = ").Append(ProductId)
+            .Append(", PolicyId = ").Append(PolicyId);
+        return true;
+    }
+
     /// <summary>
     /// Flattens a raw JSON:API license resource (<c>data.id</c> + <c>data.attributes</c>) into a
     /// <see cref="License"/>. Shared by <see cref="TamgaClient"/>'s response mapping and
@@ -264,12 +367,11 @@ public sealed record License
     /// identically-shaped result.
     /// </summary>
     /// <remarks>
-    /// Deliberately does not read <c>data.relationships</c>: the server never emits one on a
-    /// license. The four id properties that used to be populated from it
-    /// (<c>ProductId</c>/<c>PolicyId</c>/<c>UserId</c>/<c>EnvironmentId</c>) were always
-    /// <see langword="null"/>, were marked <c>[Obsolete]</c> in 2.0.0 and removed in 2.1.0. Use the
-    /// dedicated <c>GET /licenses/{id}/product</c> · <c>/policy</c> · <c>/owner</c> routes to
-    /// resolve them for real; there is no route for the environment.
+    /// Does not read <c>data.relationships</c>: the server emits none on a license. The ids are
+    /// FLAT attributes (<c>policy_id</c>, <c>product_id</c>, <c>owner_id</c>, <c>group_id</c>,
+    /// <c>environment_id</c>) and are mapped from there. (2.1.0 removed the old relationship-backed
+    /// properties on the mistaken premise that the server sends no ids at all; they are restored
+    /// here, populated from the attributes that really exist.)
     /// </remarks>
     public static License FromResource(JsonApiResource<LicenseAttributes> resource)
     {
@@ -296,6 +398,16 @@ public sealed record License
             Created = attrs.Created,
             Updated = attrs.Updated,
             Metadata = attrs.Metadata,
+            PolicyId = attrs.PolicyId,
+            ProductId = attrs.ProductId,
+            OwnerId = attrs.OwnerId,
+            GroupId = attrs.GroupId,
+            EnvironmentId = attrs.EnvironmentId,
+            MaxCores = attrs.MaxCores,
+            MaxMemory = attrs.MaxMemory,
+            MaxDisk = attrs.MaxDisk,
+            MaxProcesses = attrs.MaxProcesses,
+            Entitlements = attrs.Entitlements,
         };
     }
 }
@@ -421,12 +533,27 @@ public sealed record QuickValidationResult
     public ValidationCode Code { get; init; }
 }
 
-/// <summary>Request body for <c>POST /licenses/actions/validate-key</c>: <c>{ "key": "..." }</c>, no scope support.</summary>
+/// <summary>Request body for <c>POST /licenses/actions/validate-key</c>: <c>{ "key": "...", "scope": {...} }</c>.</summary>
 public sealed record ValidateByKeyRequest
 {
     /// <summary>The license key to validate.</summary>
     [JsonPropertyName("key")]
     public required string Key { get; init; }
+
+    /// <summary>
+    /// Optional scope constraints, a top-level member next to <c>key</c>. A server that predates
+    /// scope support on this route silently drops it; <see cref="TamgaClient"/> therefore also
+    /// asserts the scope client-side on the response.
+    /// </summary>
+    [JsonPropertyName("scope")]
+    public Scope? Scope { get; init; }
+
+    // The key is a credential: keep it out of ToString.
+    private bool PrintMembers(System.Text.StringBuilder builder)
+    {
+        builder.Append("Key = ***, Scope = ").Append(Scope);
+        return true;
+    }
 }
 
 /// <summary>The <c>meta</c> object sent on <c>POST /licenses/{id}/actions/validate</c>.</summary>

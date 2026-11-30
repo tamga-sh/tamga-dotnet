@@ -318,7 +318,7 @@ public class MachineFileTests
         var machineFile = MachineFile.Parse(pem);
 
         Assert.True(machineFile.Verify(scheme, publicKeyBytes));
-        var machine = machineFile.VerifyAndDecrypt(scheme, publicKeyBytes, licenseKey: "unused", fingerprint: "unused", nowUnixSeconds: IssuedAt);
+        var machine = machineFile.VerifyAndDecrypt(scheme, publicKeyBytes, licenseKey: "unused", fingerprint: "fp-plain-abc", nowUnixSeconds: IssuedAt);
         Assert.Equal(machineId, machine.Id);
         Assert.Equal("fp-plain-abc", machine.Fingerprint);
     }

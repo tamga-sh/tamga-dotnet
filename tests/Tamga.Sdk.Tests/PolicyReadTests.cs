@@ -431,35 +431,50 @@ public class PolicyReadTests
     }
 
     /// <summary>
-    /// No serializer in the API emits a <c>relationships</c> object, and the licence resource has
-    /// no <c>policy_id</c> attribute either — so a read carries nothing that links a licence to its
-    /// policy, and <c>GET /licenses/{id}/policy</c> is the only route between them.
+    /// The ids are FLAT attributes on the license resource, not relationships. 2.1.0 removed the
+    /// properties after an audit that looked for a <c>relationships</c> object, found none, and
+    /// concluded the ids were never sent; they are restored here, mapped from the attributes.
     /// </summary>
-    /// <remarks>
-    /// Four properties used to claim otherwise (<c>ProductId</c>/<c>PolicyId</c>/<c>UserId</c>/
-    /// <c>EnvironmentId</c>), always answering <see langword="null"/>. They were <c>[Obsolete]</c>
-    /// from 2.0.0 and removed in 2.1.0; the reflection assertion below is what stops them coming
-    /// back. A phantom property that always answers <see langword="null"/> is worse than an absent
-    /// one: it reads as "this licence has no policy" rather than "ask the other route".
-    /// </remarks>
     [Fact]
-    public async Task GetLicenseAsync_CarriesNoLinkToThePolicy_AndNoPhantomIdPretendsOtherwise()
+    public async Task GetLicenseAsync_MapsTheFlatIds_AndIgnoresRelationships()
     {
         var (client, handler) = MakeClient();
-        var body = """{"data":{"type":"licenses","id":"11111111-1111-4111-8111-111111111111","attributes":{"status":"ACTIVE"}}}""";
+        const string body = """
+            {"data":{"type":"licenses","id":"11111111-1111-4111-8111-111111111111",
+             "attributes":{"status":"ACTIVE",
+               "policy_id":"22222222-2222-4222-8222-222222222222",
+               "product_id":"33333333-3333-4333-8333-333333333333",
+               "owner_id":"44444444-4444-4444-8444-444444444444",
+               "group_id":"55555555-5555-4555-8555-555555555555",
+               "environment_id":"66666666-6666-4666-8666-666666666666",
+               "max_cores":4,"max_memory":2048,"max_disk":10240,"max_processes":7,
+               "entitlements":["alpha","beta"]},
+             "relationships":{"policy":{"data":{"type":"policies","id":"99999999-9999-4999-8999-999999999999"}}}}}
+            """;
         handler.Enqueue(HttpStatusCode.OK, body);
 
         var license = await client.GetLicenseAsync(Guid.Parse("11111111-1111-4111-8111-111111111111"));
 
-        Assert.Equal(Guid.Parse("11111111-1111-4111-8111-111111111111"), license.Id);
-        Assert.Equal("ACTIVE", license.Status);
+        Assert.Equal(Guid.Parse("22222222-2222-4222-8222-222222222222"), license.PolicyId);
+        Assert.Equal(Guid.Parse("33333333-3333-4333-8333-333333333333"), license.ProductId);
+        Assert.Equal(Guid.Parse("44444444-4444-4444-8444-444444444444"), license.OwnerId);
+        Assert.Equal(Guid.Parse("55555555-5555-4555-8555-555555555555"), license.GroupId);
+        Assert.Equal(Guid.Parse("66666666-6666-4666-8666-666666666666"), license.EnvironmentId);
+        Assert.Equal((4, 2048L, 10240L, 7), (license.MaxCores, license.MaxMemory, license.MaxDisk, license.MaxProcesses));
+        Assert.Equal(new[] { "alpha", "beta" }, license.Entitlements);
+    }
 
-        foreach (var removed in new[] { "ProductId", "PolicyId", "UserId", "EnvironmentId" })
-        {
-            Assert.Null(typeof(License).GetProperty(removed));
-        }
+    [Fact]
+    public async Task GetLicenseAsync_LeavesTheIdsNull_WhenTheServerSendsNone()
+    {
+        var (client, handler) = MakeClient();
+        handler.Enqueue(HttpStatusCode.OK, """{"data":{"type":"licenses","id":"11111111-1111-4111-8111-111111111111","attributes":{"status":"ACTIVE"}}}""");
 
-        Assert.Null(typeof(Machine).GetProperty("LicenseId"));
+        var license = await client.GetLicenseAsync(Guid.Parse("11111111-1111-4111-8111-111111111111"));
+
+        Assert.Null(license.ProductId);
+        Assert.Null(license.PolicyId);
+        Assert.Null(license.Entitlements);
     }
 
     [Fact]
