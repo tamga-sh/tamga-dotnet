@@ -45,10 +45,17 @@ public sealed partial class TamgaClient
     /// route returning the same resource under a permission it does hold.
     /// </para>
     /// <para>
-    /// That is not fatal to key rotation, because <b>a key set does not have to arrive over the
-    /// wire</b>: build one with <see cref="SigningKeySet.FromPublicKeys(string[])"/> from keys
-    /// pinned into the application, or fetched by a build step or a server of your own using an
-    /// admin token. An offline verifier that only works while it has a network is not offline.
+    /// <b>Trust anchor rule.</b> A key set fetched at runtime is only trustworthy in a backend the
+    /// vendor controls. An application installed on a customer's machine or site must verify
+    /// <b>only</b> against keys compiled into its build, and must <b>never merge fetched keys into
+    /// that set</b>: merging lets a rogue host, a TLS-intercepting proxy or an edited config inject
+    /// the attacker's own key and sign any license. Rotation is handled by shipping the new public
+    /// key in a release <em>before</em> rotating, and keeping retired keys in the set. This method
+    /// is for vendor tooling and backends.
+    /// </para>
+    /// <para>
+    /// A client application builds its key set with <see cref="SigningKeySet.FromPublicKeys(string[])"/>
+    /// from keys compiled into the build, which needs no network at all.
     /// </para>
     /// <para>
     /// <b>An empty result is possible but no longer the norm.</b> Every account created after the
@@ -104,8 +111,16 @@ public sealed partial class TamgaClient
     /// <remarks>
     /// One call, and the result is cacheable for the life of the process — a key set only changes
     /// when the account rotates. Carries the same <c>account.read</c> permission requirement as
-    /// <see cref="ListSigningKeysAsync"/>; see its remarks, and prefer
-    /// <see cref="SigningKeySet.FromPublicKeys(string[])"/> in an embedded client.
+    /// <see cref="ListSigningKeysAsync"/>; see its remarks.
+    /// <para>
+    /// <b>Trust anchor rule.</b> A key set fetched at runtime is only trustworthy in a backend the
+    /// vendor controls. An application installed on a customer's machine or site must verify
+    /// <b>only</b> against keys compiled into its build, and must <b>never merge fetched keys into
+    /// that set</b>: merging lets a rogue host, a TLS-intercepting proxy or an edited config inject
+    /// the attacker's own key and sign any license. Rotation is handled by shipping the new public
+    /// key in a release <em>before</em> rotating, and keeping retired keys in the set. This method
+    /// is for vendor tooling and backends.
+    /// </para>
     /// </remarks>
     public async Task<SigningKeySet> GetSigningKeySetAsync(CancellationToken cancellationToken = default)
         => new(await ListSigningKeysAsync(cancellationToken).ConfigureAwait(false));

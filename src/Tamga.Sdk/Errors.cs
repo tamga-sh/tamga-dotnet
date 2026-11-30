@@ -417,8 +417,10 @@ public sealed class LicenseKeyMismatchException : SignatureVerificationException
 /// <list type="bullet">
 /// <item><description>
 /// A <see cref="SigningKeySelectionException"/> means <b>the file is not necessarily bad</b> — the
-/// key that signed it simply is not in the set. Refresh the key set or ship an application update,
-/// then try again. Locking the customer out here is the bug this exists to prevent.
+/// key that signed it simply is not in the set. A vendor backend refreshes its key set; a client
+/// application ships an update carrying the new public key (it must not merge keys fetched at
+/// runtime — see the trust anchor rule on <see cref="Checkout.SigningKeySet"/>). Locking the
+/// customer out here is the bug this exists to prevent.
 /// </description></item>
 /// <item><description>
 /// A <see cref="SignatureVerificationException"/> from a key-set entry point means no key in the
@@ -465,8 +467,10 @@ public abstract class SigningKeySelectionException : Exception
 /// <b>This is the case that is not a forgery.</b> The file says which key signed it, and that key
 /// is simply absent — a set fetched before the last rotation, a pinned key that has since been
 /// superseded, or a key an operator deleted outright (which is how a <em>compromised</em> key is
-/// retired, and which does invalidate every legitimate file signed with it). Fetch the key set
-/// again, or ship an update carrying the new pinned key, before treating the file as suspect.
+/// retired, and which does invalidate every legitimate file signed with it). In a vendor backend,
+/// fetch the key set again; in a client application, ship an update carrying the new compiled-in
+/// key — never merge keys fetched at runtime into the application's trust anchor. Either way,
+/// do this before treating the file as suspect.
 /// </remarks>
 public sealed class UnknownSigningKeyException : SigningKeySelectionException
 {
@@ -475,8 +479,8 @@ public sealed class UnknownSigningKeyException : SigningKeySelectionException
         : base(
             $"The file is signed by key '{keyId}', which is not in the supplied key set" +
             (availableKeyIds.Count == 0
-                ? " (the key set held no usable key). This is not a signature failure — refresh the key set before treating the file as forged."
-                : $" (had: {string.Join(", ", availableKeyIds)}). This is not a signature failure — refresh the key set before treating the file as forged."),
+                ? " (the key set held no usable key). This is not a signature failure — update the key set (a vendor backend refreshes it; a client application ships a release carrying the new key) before treating the file as forged."
+                : $" (had: {string.Join(", ", availableKeyIds)}). This is not a signature failure — update the key set (a vendor backend refreshes it; a client application ships a release carrying the new key) before treating the file as forged."),
             keyId,
             availableKeyIds)
     {

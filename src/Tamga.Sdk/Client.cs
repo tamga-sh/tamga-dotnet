@@ -190,9 +190,11 @@ public sealed partial class TamgaClient : IDisposable
     /// <c>Client.Policies.cs</c>.
     /// </para>
     /// <para>
-    /// The four id properties on <see cref="License"/> stay <see langword="null"/> here as
-    /// everywhere else: the serializer emits no <c>relationships</c> object and no <c>policy_id</c>
-    /// attribute. <see cref="GetLicensePolicyAsync"/> is the only way from a license to its policy.
+    /// The ids on <see cref="License"/> (<see cref="License.ProductId"/>, <see cref="License.PolicyId"/>,
+    /// <see cref="License.OwnerId"/>, <see cref="License.GroupId"/>, <see cref="License.EnvironmentId"/>)
+    /// are flat attributes the server does send; there is no <c>relationships</c> object. An older
+    /// server may omit them, in which case they are <see langword="null"/>.
+    /// <see cref="GetLicensePolicyAsync"/> resolves the policy itself.
     /// </para>
     /// </remarks>
     /// <exception cref="TamgaNotFoundException"><c>404 NOT_FOUND</c> — no such license in this account.</exception>

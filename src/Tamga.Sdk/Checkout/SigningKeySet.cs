@@ -24,12 +24,22 @@ namespace Tamga.Sdk.Checkout;
 /// <c>kid</c> is read only when no key verified, and only to label the failure: a <c>kid</c> the
 /// set holds → <see cref="SignatureVerificationException"/> (forged or corrupted);
 /// <see cref="Crypto.Ed25519.UnpublishedAccountKeyId"/> → <see cref="UnpublishedSigningKeyException"/>;
-/// any other <c>kid</c> → <see cref="UnknownSigningKeyException"/> (refresh the set); a
+/// any other <c>kid</c> → <see cref="UnknownSigningKeyException"/> (a vendor backend refreshes its set; a client
+/// application ships an update carrying the new key — see the trust anchor rule below); a
 /// <c>kid</c> that cannot be read → <see cref="SignatureVerificationException"/>. Trying every key
 /// does not blur "stale set" and "forgery", because the <c>kid</c> still decides the label — it
 /// simply no longer gates which key may verify, so a file whose claim and signature disagree but
 /// whose signer IS trusted is accepted rather than refused. Nothing read from an unverified
 /// payload ever selects a key; it can only choose between failure messages.
+/// </para>
+/// <para>
+/// <b>Trust anchor rule.</b> A client application installed on a customer's machine or site must
+/// verify only against keys compiled into its build, built with <see cref="FromPublicKeys(string[])"/>,
+/// and must never merge keys fetched at runtime (<c>GetSigningKeySetAsync</c>,
+/// <see cref="FromResources"/>) into that set: merging lets a rogue host, a TLS-intercepting proxy
+/// or an edited config inject the attacker's own key and sign any license. Rotation is handled by
+/// shipping the new public key in a release before rotating, and keeping retired keys in the set.
+/// Fetching and "refresh on unknown key" are for vendor backends only.
 /// </para>
 /// <para>
 /// <b>Ed25519 only.</b> Every key the server publishes is Ed25519 (rotation is
@@ -54,8 +64,8 @@ public sealed class SigningKeySet
     public static SigningKeySet Empty { get; } = new(Array.Empty<SigningKey>());
 
     /// <summary>
-    /// Builds a set from keys the caller already holds — pinned constants, a bundled file, or a
-    /// fetch made with a credential an embedded client does not have.
+    /// Builds a set from keys the caller already holds. In a client application these are
+    /// constants compiled into the build — see the trust anchor rule on <see cref="SigningKeySet"/>.
     /// </summary>
     /// <remarks>
     /// Keys whose <see cref="SigningKey.Algorithm"/> is not Ed25519, or whose
