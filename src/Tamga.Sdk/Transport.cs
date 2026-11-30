@@ -582,10 +582,13 @@ public sealed class TamgaTransport
         var mediaType = jsonApiContentType ? "application/vnd.api+json" : "application/json";
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue(mediaType));
 
+        // Serialised ONCE: the same bytes are hashed for response-signature verification, sent on the
+        // wire, and re-sent on a 429 retry. HttpClient does not compress request bodies.
+        byte[]? requestBytes = null;
         if (jsonBody is not null)
         {
-            var json = JsonSerializer.Serialize(jsonBody, jsonBody.GetType(), TamgaJsonOptions.Default);
-            request.Content = new StringContent(json, Encoding.UTF8, mediaType);
+            requestBytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(jsonBody, jsonBody.GetType(), TamgaJsonOptions.Default));
+            request.Content = JsonContent(requestBytes, mediaType);
         }
 
         request.Headers.Add("Tamga-Version", TamgaVersionSanitizer.Sanitize(_options.ApiVersion));
@@ -607,7 +610,7 @@ public sealed class TamgaTransport
                 ResponseSignatureVerifier.RequestHeaderValue(signingNonce));
         }
 
-        var response = await SendWithRetryAsync(request, method, path, jsonBody, mediaType, cancellationToken)
+        var response = await SendWithRetryAsync(request, method, path, requestBytes, mediaType, cancellationToken)
             .ConfigureAwait(false);
 
         // Verified once, here, for every validation call — never per method, and never cached. An
@@ -617,7 +620,7 @@ public sealed class TamgaTransport
             try
             {
                 var body = await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
-                ResponseSignatureVerifier.Verify(_options.ResponseSigning!, method.Method, uri, signingNonce, response, body);
+                ResponseSignatureVerifier.Verify(_options.ResponseSigning!, method.Method, uri, signingNonce, requestBytes, response, body);
             }
             catch
             {
@@ -745,7 +748,7 @@ public sealed class TamgaTransport
         HttpRequestMessage prototype,
         HttpMethod method,
         string path,
-        object? jsonBody,
+        byte[]? requestBytes,
         string mediaType,
         CancellationToken cancellationToken)
     {
@@ -753,7 +756,7 @@ public sealed class TamgaTransport
 
         for (var attempt = 0; ; attempt++)
         {
-            var request = attempt == 0 ? prototype : CloneRequest(prototype, jsonBody, mediaType);
+            var request = attempt == 0 ? prototype : CloneRequest(prototype, requestBytes, mediaType);
             HttpResponseMessage response;
             try
             {
@@ -830,9 +833,12 @@ public sealed class TamgaTransport
         return needles.OrderByDescending(n => n.Length).ToList();
     }
 
+    private static ByteArrayContent JsonContent(byte[] bytes, string mediaType) =>
+        new(bytes) { Headers = { ContentType = new MediaTypeHeaderValue(mediaType) { CharSet = "utf-8" } } };
+
     private static HttpRequestMessage CloneRequest(
         HttpRequestMessage prototype,
-        object? jsonBody,
+        byte[]? requestBytes,
         string mediaType)
     {
         var clone = new HttpRequestMessage(prototype.Method, prototype.RequestUri);
@@ -841,10 +847,9 @@ public sealed class TamgaTransport
             clone.Headers.TryAddWithoutValidation(header.Key, header.Value);
         }
 
-        if (jsonBody is not null)
+        if (requestBytes is not null)
         {
-            var json = JsonSerializer.Serialize(jsonBody, jsonBody.GetType(), TamgaJsonOptions.Default);
-            clone.Content = new StringContent(json, Encoding.UTF8, mediaType);
+            clone.Content = JsonContent(requestBytes, mediaType);
         }
 
         return clone;

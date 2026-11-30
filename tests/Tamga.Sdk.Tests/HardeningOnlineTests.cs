@@ -158,14 +158,38 @@ public class HardeningOnlineTests
     }
 
     [Fact]
-    public async Task TheAssertion_DoesNotFire_OnAMatchingReply_OrOneThatCarriesNoIds()
+    public async Task TheAssertion_DoesNotFire_OnAMatchingReply()
     {
         var (client, handler) = MakeClient(Product);
         handler.Enqueue(HttpStatusCode.OK, Validation(Guid.NewGuid(), Product, Policy));
-        handler.Enqueue(HttpStatusCode.OK, Validation(Guid.NewGuid(), null, null));
 
         Assert.True((await client.ValidateByKeyAsync("KEY-1")).Valid);
-        Assert.True((await client.ValidateByKeyAsync("KEY-1")).Valid);
+    }
+
+    [Fact]
+    public async Task TheAssertion_IsFailClosed_WhenTheReplyCarriesNoProductOrPolicyId()
+    {
+        // An older server drops the scope AND sends no ids: absent is not a pass.
+        var (client, handler) = MakeClient(Product);
+        handler.Enqueue(HttpStatusCode.OK, Validation(Guid.NewGuid(), null, null));
+        handler.Enqueue(HttpStatusCode.OK, Validation(Guid.NewGuid(), Product, null));
+
+        var noProduct = await client.ValidateByKeyAsync("KEY-1");
+        var noPolicy = await client.ValidateByKeyAsync("KEY-1", new Scope { Policy = Policy });
+
+        Assert.False(noProduct.Valid);
+        Assert.Equal(ValidationCode.ProductScopeMismatch, noProduct.Code);
+        Assert.False(noPolicy.Valid);
+        Assert.Equal(ValidationCode.PolicyScopeMismatch, noPolicy.Code);
+    }
+
+    [Fact]
+    public async Task AnErrorReply_IsNotRelabelledByTheScopeAssertion()
+    {
+        var (client, handler) = MakeClient(Product);
+        handler.Enqueue(HttpStatusCode.NotFound, """{"errors":[{"status":"404","code":"NOT_FOUND","detail":"no such license"}]}""");
+
+        await Assert.ThrowsAsync<TamgaNotFoundException>(() => client.ValidateByKeyAsync("KEY-1"));
     }
 
     // ── B5.3: activation fails closed ────────────────────────────────────────
@@ -195,6 +219,31 @@ public class HardeningOnlineTests
     }
 
     [Fact]
+    public async Task Activate_DoesNotRollBack_OnHeartbeatNotStarted_ButStillDoesOnEveryOtherCode()
+    {
+        // A machine created a moment ago cannot have pinged: a heartbeat-requiring policy reports
+        // HEARTBEAT_NOT_STARTED on every fresh activation. The machine is kept; the app starts pinging.
+        var (client, handler) = MakeClient();
+        var licenseId = Guid.NewGuid();
+        var machineId = Guid.NewGuid();
+        handler.Enqueue(HttpStatusCode.OK, MachineJson(machineId));
+        handler.Enqueue(HttpStatusCode.OK, Validation(licenseId, Product, Policy, "HEARTBEAT_NOT_STARTED", valid: false));
+
+        var (machine, validation) = await Activate(client, licenseId);
+
+        Assert.Equal(machineId, machine.Id);
+        Assert.Equal(ValidationCode.HeartbeatNotStarted, validation.Code);
+        Assert.DoesNotContain(handler.Requests, r => r.Request.Method == HttpMethod.Delete);
+
+        // The neighbouring heartbeat verdict IS a refusal.
+        handler.Enqueue(HttpStatusCode.OK, MachineJson(Guid.NewGuid()));
+        handler.Enqueue(HttpStatusCode.OK, Validation(licenseId, Product, Policy, "HEARTBEAT_DEAD", valid: false));
+        handler.Enqueue(HttpStatusCode.NoContent, "");
+        await Assert.ThrowsAsync<ActivationRejectedException>(() => Activate(client, licenseId));
+        Assert.Equal(HttpMethod.Delete, handler.Requests[^1].Request.Method);
+    }
+
+    [Fact]
     public async Task Activate_OnAProductMismatch_DeletesTheMachineItJustCreated()
     {
         var (client, handler) = MakeClient(Product);
@@ -219,11 +268,13 @@ public class HardeningOnlineTests
         handler.Enqueue(HttpStatusCode.OK, Validation(licenseId, Product, Policy, "SUSPENDED", valid: false));
         handler.Enqueue(HttpStatusCode.InternalServerError, """{"errors":[{"status":"500","code":"INTERNAL_SERVER_ERROR","detail":"boom"}]}""");
 
-        var ex = await Assert.ThrowsAsync<ActivationRejectedException>(() => Activate(client, licenseId));
+        var ex = await Assert.ThrowsAsync<ActivationRollbackFailedException>(() => Activate(client, licenseId));
 
         Assert.Equal(ValidationCode.Suspended, ex.Code);
         Assert.IsType<TamgaInternalServerErrorException>(ex.RollbackException);
         Assert.Contains("may still be held", ex.Message);
+        Assert.Contains("ACTIVATION_ROLLBACK_FAILED", ex.Message);
+        Assert.IsAssignableFrom<ActivationRejectedException>(ex);
     }
 
     [Fact]
@@ -485,12 +536,20 @@ public class HardeningOnlineTests
 
         public string PublicKeyB64 => Convert.ToBase64String(_key.PublicKey.Export(NSec.Cryptography.KeyBlobFormat.RawPublicKey));
 
-        public HttpResponseMessage Sign(string method, string path, string nonce, string body, long created)
+        public HttpResponseMessage Sign(string method, string path, string nonce, string body, long created, byte[]? requestBody = null)
         {
             var kid = Tamga.Sdk.Crypto.Ed25519.KeyId(PublicKeyB64);
             var digest = "sha-256=:" + Convert.ToBase64String(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(body))) + ":";
-            var parameters = $"(\"@status\" \"content-digest\" \"@method\";req \"@path\";req);created={created};keyid=\"{kid}\";alg=\"ed25519\";nonce=\"{nonce}\"";
-            var signatureBase = string.Join('\n', "\"@status\": 200", $"\"content-digest\": {digest}", $"\"@method\";req: {method}", $"\"@path\";req: {path}", $"\"@signature-params\": {parameters}");
+            var sentBody = requestBody is { Length: > 0 };
+            var parameters = $"(\"@status\" \"content-digest\" \"@method\";req \"@path\";req{(sentBody ? " \"content-digest\";req" : "")});created={created};keyid=\"{kid}\";alg=\"ed25519\";nonce=\"{nonce}\"";
+            var lines = new List<string> { "\"@status\": 200", $"\"content-digest\": {digest}", $"\"@method\";req: {method}", $"\"@path\";req: {path}" };
+            if (sentBody)
+            {
+                lines.Add("\"content-digest\";req: sha-256=:" + Convert.ToBase64String(System.Security.Cryptography.SHA256.HashData(requestBody!)) + ":");
+            }
+
+            lines.Add($"\"@signature-params\": {parameters}");
+            var signatureBase = string.Join('\n', lines);
             var signature = NSec.Cryptography.SignatureAlgorithm.Ed25519.Sign(_key, System.Text.Encoding.UTF8.GetBytes(signatureBase));
             var response = MockHttpMessageHandler.MakeResponse(HttpStatusCode.OK, body, "application/json");
             response.Headers.TryAddWithoutValidation("Content-Digest", digest);
@@ -564,10 +623,10 @@ public class HardeningOnlineTests
         };
         using var client = new TamgaClient(options, new HttpClient(handler));
 
-        var ex = await Assert.ThrowsAsync<AggregateException>(() => Activate(client, Guid.NewGuid()));
+        var ex = await Assert.ThrowsAsync<ActivationRollbackFailedException>(() => Activate(client, Guid.NewGuid()));
 
-        Assert.Contains(ex.InnerExceptions, e => e is ResponseSignatureMissingException);
-        Assert.Contains(ex.InnerExceptions, e => e is TamgaInternalServerErrorException);
+        Assert.IsType<ResponseSignatureMissingException>(ex.Rejection);
+        Assert.IsType<TamgaInternalServerErrorException>(ex.RollbackException);
     }
 
     [Theory]
@@ -581,9 +640,9 @@ public class HardeningOnlineTests
         var licenseId = Guid.NewGuid();
         var body = Validation(licenseId, Product, Policy);
         var handler = new MockHttpMessageHandler();
-        handler.Enqueue(_ =>
+        handler.Enqueue(request =>
         {
-            var response = signer.Sign("POST", "/v1/accounts/acct-1/licenses/actions/validate-key", nonce, body, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+            var response = signer.Sign("POST", "/v1/accounts/acct-1/licenses/actions/validate-key", nonce, body, DateTimeOffset.UtcNow.ToUnixTimeSeconds(), request.Content!.ReadAsByteArrayAsync().GetAwaiter().GetResult());
             response.Headers.Remove("Signature");
             response.Headers.TryAddWithoutValidation("Signature", signature);
             if (inputOverride is not null)
@@ -615,7 +674,7 @@ public class HardeningOnlineTests
         using var signer = new TestSigner();
         const string nonce = "abcdefghijklmnopqrstuvwxyz012345";
         var handler = new MockHttpMessageHandler();
-        handler.Enqueue(_ => signer.Sign("POST", "/v1/accounts/acct-1/licenses/actions/validate-key", nonce, body, DateTimeOffset.UtcNow.ToUnixTimeSeconds()));
+        handler.Enqueue(request => signer.Sign("POST", "/v1/accounts/acct-1/licenses/actions/validate-key", nonce, body, DateTimeOffset.UtcNow.ToUnixTimeSeconds(), request.Content!.ReadAsByteArrayAsync().GetAwaiter().GetResult()));
         var options = new TamgaClientOptions
         {
             AccountId = "acct-1",
@@ -637,7 +696,7 @@ public class HardeningOnlineTests
         handler.Enqueue(HttpStatusCode.OK, Validation(licenseId, Product, Policy, "TOO_MANY_MACHINES", valid: false));
         handler.Enqueue(HttpStatusCode.InternalServerError, """{"errors":[{"status":"500","code":"INTERNAL_SERVER_ERROR","detail":"boom"}]}""");
 
-        var ex = await Assert.ThrowsAsync<ActivationRejectedException>(() =>
+        var ex = await Assert.ThrowsAsync<ActivationRollbackFailedException>(() =>
             client.ActivateMachineIdempotentAsync(new CreateMachineRequest { Fingerprint = "fp-1", LicenseId = licenseId }));
 
         Assert.IsType<TamgaInternalServerErrorException>(ex.RollbackException);

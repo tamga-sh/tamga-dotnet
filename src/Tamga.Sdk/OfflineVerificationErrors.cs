@@ -161,12 +161,12 @@ public sealed class EncryptionRequiredException : TamgaApiException
 }
 
 /// <summary>
-/// Thrown by <c>TamgaClient.ActivateMachineAsync</c>
-/// and its siblings when the post-create validation was anything other than valid. The machine
-/// that was just created has been deleted again — unless the rollback itself failed, in which case
-/// <see cref="RollbackException"/> says so and the seat may still be held.
+/// Thrown by <c>TamgaClient.ActivateMachineAsync</c> and its siblings when the post-create
+/// validation was anything other than valid (and not <c>HEARTBEAT_NOT_STARTED</c>, which a fresh
+/// machine legitimately reports). The machine that was just created has been deleted again; if
+/// that delete failed, the more specific <see cref="ActivationRollbackFailedException"/> is thrown.
 /// </summary>
-public sealed class ActivationRejectedException : Exception
+public class ActivationRejectedException : Exception
 {
     /// <summary>The validation verdict that caused the rejection.</summary>
     public Models.ValidationCode Code { get; }
@@ -181,8 +181,13 @@ public sealed class ActivationRejectedException : Exception
     public Exception? RollbackException { get; }
 
     /// <summary>Constructs the exception.</summary>
-    public ActivationRejectedException(Models.ValidationCode code, string detail, Guid machineId, Exception? rollbackException)
-        : base(BuildMessage(code, detail, machineId, rollbackException), rollbackException)
+    public ActivationRejectedException(Models.ValidationCode code, string detail, Guid machineId, Exception? rollbackException = null)
+        : this(BuildMessage(code, detail, machineId, rollbackException), code, detail, machineId, rollbackException)
+    {
+    }
+
+    private protected ActivationRejectedException(string message, Models.ValidationCode code, string detail, Guid machineId, Exception? rollbackException)
+        : base(message, rollbackException)
     {
         Code = code;
         Detail = detail;
@@ -194,4 +199,40 @@ public sealed class ActivationRejectedException : Exception
         rollback is null
             ? $"Activation rejected: validation answered {Models.ValidationCodeConverter.ToWireString(code)} ({detail}); machine {machineId} was deleted again."
             : $"Activation rejected: validation answered {Models.ValidationCodeConverter.ToWireString(code)} ({detail}), AND deleting machine {machineId} failed ({rollback.GetType().Name}); the seat may still be held.";
+}
+
+/// <summary>
+/// <c>ACTIVATION_ROLLBACK_FAILED</c> — activation was rejected AND deleting the machine it had just
+/// created failed, so the seat may still be held. Carries both failures: the rejection
+/// (<see cref="Rejection"/> when the verdict was a refused, unauthentic answer;
+/// <see cref="ActivationRejectedException.Code"/>/<see cref="ActivationRejectedException.Detail"/> when
+/// it was a validation verdict) and the delete failure
+/// (<see cref="ActivationRejectedException.RollbackException"/>, also the inner exception).
+/// </summary>
+public sealed class ActivationRollbackFailedException : ActivationRejectedException
+{
+    /// <summary>The stable, cross-SDK error name.</summary>
+    public const string ErrorCode = "ACTIVATION_ROLLBACK_FAILED";
+
+    /// <summary>
+    /// The refused-answer failure (<see cref="ResponseSignatureInvalidException"/> /
+    /// <see cref="ResponseSignatureMissingException"/>) that caused the rollback, or
+    /// <see langword="null"/> when the cause was a validation verdict.
+    /// </summary>
+    public Exception? Rejection { get; }
+
+    /// <summary>Constructs the exception.</summary>
+    public ActivationRollbackFailedException(
+        Models.ValidationCode code,
+        string detail,
+        Guid machineId,
+        Exception rollbackException,
+        Exception? rejection = null)
+        : base(
+            $"{ErrorCode}: activation was rejected ({(rejection?.Message ?? Models.ValidationCodeConverter.ToWireString(code) + ": " + detail)}) AND deleting machine {machineId} failed ({rollbackException.GetType().Name}); the seat may still be held.",
+            code,
+            detail,
+            machineId,
+            rollbackException)
+        => Rejection = rejection;
 }

@@ -439,4 +439,43 @@ public class VerifyOptionsTests
         Assert.Equal("ENCRYPTION_REQUIRED", new EncryptionRequiredException(new TamgaApiError { Code = "ENCRYPTION_REQUIRED" }).Error.Code);
         Assert.Null(new ActivationRejectedException(ValidationCode.Expired, "d", Guid.NewGuid(), null).RollbackException);
     }
+
+    // ── B3 order: product/policy before exp/iat/state ────────────────────────
+
+    [Fact]
+    public void AnExpiredOrSuspendedFileOfAnotherProduct_IsAProductMismatch_NotAStateError()
+    {
+        using var b = new OfflineFileBuilder();
+        var wrongProduct = At(Now + 100_000, o => o with { ExpectedProductId = Guid.NewGuid() });
+
+        // exp (iat + 3600) has long passed at this clock; the product is checked first.
+        Assert.Throws<ProductMismatchException>(() => LicenseFile.Parse(b.LicensePem(b.LicensePayload(), true))
+            .VerifyWithKeySet(b.KeySet, OfflineFileBuilder.LicenseKey, wrongProduct));
+
+        var suspended = b.LicensePem(b.LicensePayload(a => a["suspended"] = true), true);
+        Assert.Throws<ProductMismatchException>(() => LicenseFile.Parse(suspended)
+            .VerifyWithKeySet(b.KeySet, OfflineFileBuilder.LicenseKey, At(Now, o => o with { ExpectedProductId = Guid.NewGuid() })));
+        Assert.Throws<PolicyMismatchException>(() => LicenseFile.Parse(suspended)
+            .VerifyWithKeySet(b.KeySet, OfflineFileBuilder.LicenseKey, At(Now, o => o with { ExpectedPolicyIds = [Guid.NewGuid()] })));
+
+        // The same files with the right product DO reach the state errors that carry the license.
+        Assert.Throws<LicenseSuspendedException>(() => LicenseFile.Parse(suspended)
+            .VerifyWithKeySet(b.KeySet, OfflineFileBuilder.LicenseKey, At(Now, o => o with { ExpectedProductId = OfflineFileBuilder.ProductId })));
+        Assert.Throws<LicenseFileExpiredException>(() => LicenseFile.Parse(b.LicensePem(b.LicensePayload(), true))
+            .VerifyWithKeySet(b.KeySet, OfflineFileBuilder.LicenseKey, At(Now + 100_000, o => o with { ExpectedProductId = OfflineFileBuilder.ProductId })));
+    }
+
+    [Fact]
+    public void ARequiredEntitlement_MatchesExactlyAndCaseSensitively()
+    {
+        using var b = new OfflineFileBuilder();
+        var pem = b.LicensePem(b.LicensePayload(a => a["entitlements"] = new JsonArray("pro")), true);
+
+        Assert.Throws<EntitlementsMissingException>(() => LicenseFile.Parse(pem).VerifyWithKeySet(
+            b.KeySet, OfflineFileBuilder.LicenseKey, At(Now, o => o with { RequiredEntitlements = ["Pro"] })));
+        Assert.Throws<EntitlementsMissingException>(() => LicenseFile.Parse(pem).VerifyWithKeySet(
+            b.KeySet, OfflineFileBuilder.LicenseKey, At(Now, o => o with { RequiredEntitlements = ["pro "] })));
+        LicenseFile.Parse(pem).VerifyWithKeySet(
+            b.KeySet, OfflineFileBuilder.LicenseKey, At(Now, o => o with { RequiredEntitlements = ["pro"] }));
+    }
 }

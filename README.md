@@ -305,14 +305,22 @@ VerifiedProofV2 proof = machineProof.VerifyV2(
    trusted clock. It also ties the `.machine` to the `.lic` (license and
    policy) and to this machine's fingerprint.
 3. **Pin the client to the product** (`TamgaClientOptions.ProductId`, or
-   `Scope.Product` per call). Every answer is also checked client-side, so an
-   older server that silently drops the scope cannot validate another
-   product's key.
+   `Scope.Product` per call). Every 2xx answer is also checked client-side and
+   the check is fail-closed: a reply whose `product_id` is absent **or** different
+   becomes `PRODUCT_SCOPE_MISMATCH`, so an older server that silently drops the
+   scope cannot validate another product's key. `QuickValidateAsync` cannot be
+   asserted (its reply is flat, with no license), so a product-bound app uses
+   `ValidateByIdAsync`.
 4. **Require signed validation answers** (`ResponseSigningOptions(keys,
    Require: true)`). Each validation call sends a fresh nonce and verifies the
-   `Content-Digest`/`Signature` pair against your key set.
+   `Content-Digest`/`Signature` pair against your key set. When the request had
+   a body, the signature also covers the SHA-256 of the exact request bytes the
+   SDK sent, so a relay cannot strip `scope.fingerprint` or `scope.entitlements`
+   and forward the server's VALID for the unscoped call; a reply in the wrong
+   form (4 vs 5 components) is refused.
 5. **Gate features only on the signed `Entitlements` and `Metadata` of a
-   verified file** — never on the unsigned `included` entitlements of an
+   verified file** (`RequiredEntitlements` matches exactly and case-sensitively:
+   `"Pro"` does not match a signed `"pro"`, unlike the online scope) — never on the unsigned `included` entitlements of an
    online response.
 6. **Offline proofs: use v2** with a verifier nonce in the dataset and a
    `ProofMaxAge`. The v1x0 proof has no time and no license binding.
@@ -439,6 +447,13 @@ server's `> 0 && <= 31536000` range check
   caller's on every verify, and `RequireEncrypted` refuses it. The pre-v2 license-file transform — the license key's raw UTF-8 bytes
   zero-padded to 32 — was removed rather than deprecated; no code path can
   produce or consume it.
+- **Check order on a `.lic`:** signature, encryption requirement, decode, shape,
+  plain-file key compare, **product/policy**, exp/iat, license state,
+  entitlements. Product and policy come before the time and state checks, so an
+  expired or suspended file of another product is a `ProductMismatchException`
+  and never reaches a grace-period handler; only the errors raised after that
+  (`LicenseFileExpiredException`, `LicenseExpiredException`,
+  `LicenseSuspendedException`) carry the verified license.
 - **Expiry is enforced, not advisory — on both file formats.**
   `iat`/`exp`/`jti`/`kid` are carried inside the signed bytes
   (`src/Tamga.Sdk/Models/License.cs::LicenseFileClaims`) and checked on every
@@ -514,8 +529,12 @@ server's `> 0 && <= 31536000` range check
 - **Activation fails closed.** `ActivateMachineAsync` deletes the machine it
   just created on any verdict other than `VALID` and throws
   (`MachineOverLimitException` for the over-limit codes,
-  `ActivationRejectedException` otherwise); a failed rollback is carried on the
-  exception, never swallowed. `CheckOutLicenseAsync`/`CheckOutMachineAsync`
+  `ActivationRejectedException` otherwise). The one exception is
+  `HEARTBEAT_NOT_STARTED`: a machine created a moment ago cannot have pinged
+  yet, so it is kept and the call returns normally — start the heartbeat. A
+  failed rollback is never swallowed: `ActivationRollbackFailedException`
+  (`ACTIVATION_ROLLBACK_FAILED`) carries both the rejection and the delete
+  failure. `CheckOutLicenseAsync`/`CheckOutMachineAsync`
   default to `encrypt: true` under license-key authentication.
 - **Offline proofs v1x0 are always RSA-2048 PKCS#1 v1.5 / SHA-256**, over a
   recursively alphabetically key-sorted canonical JSON payload

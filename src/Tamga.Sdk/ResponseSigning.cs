@@ -34,8 +34,14 @@ internal static partial class ResponseSignatureVerifier
     private const int NonceBytes = 24;
     private const long MaxSkewSeconds = 60;
 
+    // Two strict forms, chosen by what the SDK SENT: a request with a body is answered in the
+    // 5-component form (it also signs the request-body digest), one without in the 4-component form.
+    // The other form, in either direction, is a downgrade/confusion and is refused.
     [GeneratedRegex("^sig1=\\(\"@status\" \"content-digest\" \"@method\";req \"@path\";req\\);created=([0-9]{1,12});keyid=\"([0-9a-f]{16})\";alg=\"ed25519\";nonce=\"([A-Za-z0-9_-]{16,64})\"\\z", RegexOptions.CultureInvariant)]
-    private static partial Regex SignatureInputPattern();
+    private static partial Regex FourComponentPattern();
+
+    [GeneratedRegex("^sig1=\\(\"@status\" \"content-digest\" \"@method\";req \"@path\";req \"content-digest\";req\\);created=([0-9]{1,12});keyid=\"([0-9a-f]{16})\";alg=\"ed25519\";nonce=\"([A-Za-z0-9_-]{16,64})\"\\z", RegexOptions.CultureInvariant)]
+    private static partial Regex FiveComponentPattern();
 
     /// <summary>24 CSPRNG bytes as base64url without padding — 32 characters.</summary>
     internal static string NewNonce() =>
@@ -58,6 +64,7 @@ internal static partial class ResponseSignatureVerifier
         string method,
         Uri requestUri,
         string nonce,
+        byte[]? requestBody,
         HttpResponseMessage response,
         byte[] body)
     {
@@ -80,10 +87,14 @@ internal static partial class ResponseSignatureVerifier
             throw new ResponseSignatureInvalidException("a signature header is missing");
         }
 
-        var match = SignatureInputPattern().Match(inputHeader);
+        // 1. Form, by what we sent. "Sent a body" means a non-empty one.
+        var sentBody = requestBody is { Length: > 0 };
+        var match = (sentBody ? FiveComponentPattern() : FourComponentPattern()).Match(inputHeader);
         if (!match.Success)
         {
-            throw new ResponseSignatureInvalidException("Signature-Input is not the expected form");
+            throw new ResponseSignatureInvalidException(sentBody
+                ? "Signature-Input is not the 5-component form a request with a body requires"
+                : "Signature-Input is not the 4-component form a request without a body requires");
         }
 
         var created = long.Parse(match.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
@@ -104,14 +115,23 @@ internal static partial class ResponseSignatureVerifier
         var signature = TryDecodeSignature(signatureHeader)
             ?? throw new ResponseSignatureInvalidException("Signature is not sig1=:<base64>: of 64 bytes");
 
+        // Built from OUR request only. The request digest is recomputed from the exact bytes sent
+        // and is never read from any response header.
         var signatureParams = inputHeader["sig1=".Length..];
-        var signatureBase = string.Join('\n',
+        var lines = new List<string>(6)
+        {
             $"\"@status\": {(int)response.StatusCode}",
             $"\"content-digest\": {digestHeader}",
             $"\"@method\";req: {method.ToUpperInvariant()}",
             $"\"@path\";req: {path}",
-            $"\"@signature-params\": {signatureParams}");
-        var message = Encoding.UTF8.GetBytes(signatureBase);
+        };
+        if (sentBody)
+        {
+            lines.Add($"\"content-digest\";req: sha-256=:{Convert.ToBase64String(SHA256.HashData(requestBody!))}:");
+        }
+
+        lines.Add($"\"@signature-params\": {signatureParams}");
+        var message = Encoding.UTF8.GetBytes(string.Join('\n', lines));
 
         if (!VerifyWithKeySet(options.KeySet, keyId, message, signature))
         {

@@ -328,9 +328,9 @@ public sealed class LicenseFileExpiredException : Exception
 
     /// <summary>
     /// The verified license, for apps with a grace period. <see langword="null"/> when this exception was built without one (e.g. by a machine file).
-    /// The signature has verified, but the contract's check order raises this BEFORE the product and
-    /// policy checks: a grace-period handler must compare <c>License.ProductId</c> with its own product
-    /// before trusting the signed limits.
+    /// Raised only after the product and policy checks passed, so a file of another product or policy
+    /// never reaches a grace-period handler (it fails with <see cref="ProductMismatchException"/> /
+    /// <see cref="PolicyMismatchException"/> first).
     /// </summary>
     public Models.License? License { get; }
 

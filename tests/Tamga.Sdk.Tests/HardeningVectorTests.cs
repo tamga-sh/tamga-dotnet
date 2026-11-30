@@ -1,6 +1,7 @@
 using System.Net;
 using System.Reflection;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Tamga.Sdk.Checkout;
 using Tamga.Sdk.Models;
@@ -24,7 +25,7 @@ public class HardeningVectorTests
         return JsonNode.Parse(reader.ReadToEnd())!;
     }
 
-    // ── A5: signed validation responses ──────────────────────────────────────
+    // ── A5: signed validation responses (vectors version 2, 11 cases) ────────
 
     public static TheoryData<string> ResponseCases()
     {
@@ -37,66 +38,141 @@ public class HardeningVectorTests
         return data;
     }
 
-    [Theory]
-    [MemberData(nameof(ResponseCases))]
-    public async Task ResponseSignatureVector(string name)
+    private static string NonceOf(JsonNode c) =>
+        c["request"]!["headers"]!["Tamga-Accept-Signature"]!.GetValue<string>().Split("nonce=\"")[1].TrimEnd('"');
+
+    private static HttpResponseMessage ResponseOf(JsonNode c)
+    {
+        var response = new HttpResponseMessage((HttpStatusCode)c["response"]!["status"]!.GetValue<int>())
+        {
+            Content = new StringContent(c["response"]!["body"]!.GetValue<string>(), Encoding.UTF8, "application/json"),
+        };
+        foreach (var (header, value) in c["response"]!["headers"]!.AsObject())
+        {
+            response.Headers.TryAddWithoutValidation(header, value!.GetValue<string>());
+        }
+
+        return response;
+    }
+
+    private static JsonNode Case(string name)
     {
         var vectors = LoadVectors("response-signature.json");
-        Assert.Equal(6, vectors["cases"]!.AsArray().Count);
-        var c = vectors["cases"]!.AsArray().Single(x => x!["name"]!.GetValue<string>() == name)!;
+        Assert.Equal(2, vectors["version"]!.GetValue<int>());
+        Assert.Equal(11, vectors["cases"]!.AsArray().Count);
+        return vectors["cases"]!.AsArray().Single(x => x!["name"]!.GetValue<string>() == name)!;
+    }
 
-        var path = c["request"]!["path"]!.GetValue<string>();
-        var accountId = path.Split('/')[3];
-        var acceptHeader = c["request"]!["tamga_accept_signature"]!.GetValue<string>();
-        var nonce = acceptHeader.Split("nonce=\"")[1].TrimEnd('"');
+    /// <summary>Every case through the verifier itself, with the vector's exact request bytes — including the ones the public API cannot produce.</summary>
+    [Theory]
+    [MemberData(nameof(ResponseCases))]
+    public void ResponseSignatureVector_Verifier(string name)
+    {
+        var vectors = LoadVectors("response-signature.json");
+        var c = Case(name);
+        var keySet = SigningKeySet.FromPublicKeys(vectors["public_key_b64"]!.GetValue<string>());
+        var body = c["request"]!["body"]?.GetValue<string>();
+        using var response = ResponseOf(c);
+        var responseBytes = Encoding.UTF8.GetBytes(c["response"]!["body"]!.GetValue<string>());
 
-        var handler = new MockHttpMessageHandler();
-        handler.Enqueue(_ =>
+        void Verify() => ResponseSignatureVerifier.Verify(
+            new ResponseSigningOptions(keySet, Require: true),
+            c["request"]!["method"]!.GetValue<string>(),
+            new Uri("https://api.tamga.test" + c["request"]!["path"]!.GetValue<string>()),
+            NonceOf(c),
+            body is null ? null : Encoding.UTF8.GetBytes(body),
+            response,
+            responseBytes);
+
+        if (c["outcome"]!["verification"]!.GetValue<string>() == "OK")
         {
-            var response = new HttpResponseMessage((HttpStatusCode)c["response"]!["status"]!.GetValue<int>())
-            {
-                Content = new StringContent(c["response"]!["body"]!.GetValue<string>(), Encoding.UTF8, "application/vnd.api+json"),
-            };
-            foreach (var (header, value) in c["response"]!["headers"]!.AsObject())
-            {
-                response.Headers.TryAddWithoutValidation(header, value!.GetValue<string>());
-            }
-
-            return response;
-        });
-
-        var options = new TamgaClientOptions
-        {
-            AccountId = accountId,
-            BaseUrl = "https://api.tamga.test",
-            ResponseSigning = new ResponseSigningOptions(SigningKeySet.FromPublicKeys(vectors["public_key_b64"]!.GetValue<string>()), Require: true),
-            NonceFactory = () => nonce,
-            ProductId = name == "valid_but_other_product" ? Guid.Parse(vectors["expected_product_id"]!.GetValue<string>()) : null,
-        };
-        using var client = new TamgaClient(options, new HttpClient(handler));
-
-        Task<ValidationResult> Call() => name == "replayed_on_other_path"
-            ? client.ValidateByIdAsync(Guid.Parse(path.Split('/')[5]))
-            : client.ValidateByKeyAsync("LIC-KEY");
-
-        if (name is "valid")
-        {
-            var result = await Call();
-            Assert.True(result.Valid);
-            Assert.Equal(acceptHeader, handler.Requests[0].Request.Headers.GetValues("Tamga-Accept-Signature").Single());
-        }
-        else if (name is "valid_but_other_product")
-        {
-            // The signature verifies; the client-side product assertion is what refuses it.
-            var result = await Call();
-            Assert.False(result.Valid);
-            Assert.Equal(ValidationCode.ProductScopeMismatch, result.Code);
+            Verify();
         }
         else
         {
-            var ex = await Assert.ThrowsAsync<ResponseSignatureInvalidException>(Call);
-            Assert.Equal("RESPONSE_SIGNATURE_INVALID", ex.Code);
+            Assert.Throws<ResponseSignatureInvalidException>(Verify);
         }
+    }
+
+    /// <summary>The cases the public API can produce, end to end: the SDK must send the vector's exact request bytes and reach the same verdict.</summary>
+    [Theory]
+    [MemberData(nameof(ResponseCases))]
+    public async Task ResponseSignatureVector_EndToEnd(string name)
+    {
+        if (name == "replayed_on_other_path")
+        {
+            return; // a validate-key body sent to a by-id path: not reachable through the public API (covered by the verifier test)
+        }
+
+        var vectors = LoadVectors("response-signature.json");
+        var c = Case(name);
+        var path = c["request"]!["path"]!.GetValue<string>();
+        var body = c["request"]!["body"]?.GetValue<string>();
+        var nonce = NonceOf(c);
+
+        var handler = new MockHttpMessageHandler();
+        handler.Enqueue(_ => ResponseOf(c));
+        using var client = new TamgaClient(
+            new TamgaClientOptions
+            {
+                AccountId = path.Split('/')[3],
+                BaseUrl = "https://api.tamga.test",
+                ResponseSigning = new ResponseSigningOptions(SigningKeySet.FromPublicKeys(vectors["public_key_b64"]!.GetValue<string>()), Require: true),
+                NonceFactory = () => nonce,
+            },
+            new HttpClient(handler));
+
+        var expectedOutcome = c["outcome"]!;
+        Task<(bool Valid, ValidationCode Code)> Call()
+        {
+            if (body is null)
+            {
+                return QuickAsync();
+            }
+
+            var parsed = JsonNode.Parse(body)!;
+            if (path.EndsWith("/validate-key", StringComparison.Ordinal))
+            {
+                var scope = JsonSerializer.Deserialize<Scope>(parsed["scope"]!.ToJsonString(), TamgaJsonOptions.Default);
+                return Pair(client.ValidateByKeyAsync(parsed["key"]!.GetValue<string>(), scope));
+            }
+
+            var byIdScope = JsonSerializer.Deserialize<Scope>(parsed["meta"]!["scope"]!.ToJsonString(), TamgaJsonOptions.Default);
+            return Pair(client.ValidateByIdAsync(Guid.Parse(path.Split('/')[5]), byIdScope));
+        }
+
+        async Task<(bool, ValidationCode)> QuickAsync()
+        {
+            var quick = await client.QuickValidateAsync(Guid.Parse(path.Split('/')[5]));
+            return (quick.Valid, quick.Code);
+        }
+
+        static async Task<(bool, ValidationCode)> Pair(Task<ValidationResult> task)
+        {
+            var result = await task;
+            return (result.Valid, result.Code);
+        }
+
+        if (expectedOutcome["verification"]!.GetValue<string>() != "OK")
+        {
+            await Assert.ThrowsAsync<ResponseSignatureInvalidException>(Call);
+        }
+        else
+        {
+            var (valid, code) = await Call();
+            if (expectedOutcome["client_scope_assertion"] is { } assertion)
+            {
+                Assert.False(valid);
+                Assert.Equal(assertion.GetValue<string>(), code == ValidationCode.ProductScopeMismatch ? "PRODUCT_SCOPE_MISMATCH" : code.ToString());
+            }
+            else
+            {
+                Assert.True(valid);
+            }
+        }
+
+        // The bytes the SDK put on the wire are exactly the bytes the server was shown.
+        Assert.Equal(body, handler.Requests[0].Body);
     }
 
     // ── A6: offline proof v2 ─────────────────────────────────────────────────

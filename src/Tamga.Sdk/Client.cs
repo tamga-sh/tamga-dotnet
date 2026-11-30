@@ -139,10 +139,12 @@ public sealed partial class TamgaClient : IDisposable
     /// proxy or middleware outside this SDK can add <c>Origin</c> to any transport; if that happens
     /// the fallback cannot fire, and only <see cref="ValidateByIdAsync"/> is safe.
     /// <para>
-    /// <b>This GET form is not product-bound:</b> it takes no scope and its answer carries no
-    /// license to assert against. A client with <see cref="TamgaClientOptions.ProductId"/> set
-    /// therefore takes the same POST fallback as above, which carries <c>scope.product</c> and is
-    /// asserted client-side. Prefer <see cref="ValidateByIdAsync"/> directly in a product-bound app.
+    /// <b>This GET form is not product-bound.</b> Its reply is the flat <c>{ ts, valid, detail, code }</c>
+    /// with no <c>data</c>, it takes no scope, and no scope assertion can run on it. A product-bound or
+    /// scoped caller must use <see cref="ValidateByIdAsync"/>. As a safeguard, a client with
+    /// <see cref="TamgaClientOptions.ProductId"/> set takes the same POST fallback as above, which carries
+    /// <c>scope.product</c> and is asserted client-side. A signed quick-validate reply is checked
+    /// against its top-level <c>ts</c>.
     /// </para>
     /// </remarks>
     public async Task<QuickValidationResult> QuickValidateAsync(Guid licenseId, CancellationToken cancellationToken = default)
@@ -252,13 +254,15 @@ public sealed partial class TamgaClient : IDisposable
             : scope;
 
     /// <summary>
-    /// Defence in depth: whatever the server said, a license that provably belongs to another
-    /// product or policy than the scope asked for is not valid here. Runs only on ids the response
-    /// actually carries — an older server that sends none cannot be asserted against.
+    /// Defence in depth, fail-closed: whatever the server said, a reply whose <c>product_id</c> /
+    /// <c>policy_id</c> is ABSENT or DIFFERENT under a set <c>scope.product</c> / <c>scope.policy</c> is
+    /// not valid here. This is what makes validate-key product-safe against an older server that
+    /// drops the scope and sends no ids. Only 2xx replies get here; a non-2xx reply raised its typed
+    /// error before this runs.
     /// </summary>
     private static ValidationMeta AssertScope(ValidationMeta meta, License license, Scope? scope)
     {
-        if (scope?.Product is { } product && license.ProductId is { } actualProduct && actualProduct != product)
+        if (scope?.Product is { } product && license.ProductId != product)
         {
             return meta with
             {
@@ -268,7 +272,7 @@ public sealed partial class TamgaClient : IDisposable
             };
         }
 
-        if (scope?.Policy is { } policy && license.PolicyId is { } actualPolicy && actualPolicy != policy)
+        if (scope?.Policy is { } policy && license.PolicyId != policy)
         {
             return meta with
             {

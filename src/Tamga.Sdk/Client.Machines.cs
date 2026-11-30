@@ -176,17 +176,22 @@ public sealed partial class TamgaClient
             }
             catch (Exception rollbackFailure)
             {
-                throw new AggregateException(
-                    $"The validation answer was refused ({((OfflineVerificationException)refused).Code}) AND deleting machine {machineId} failed; the seat may still be held.",
-                    refused,
-                    rollbackFailure);
+                throw new ActivationRollbackFailedException(
+                    ValidationCode.Unknown, refused.Message, machineId, rollbackFailure, rejection: refused);
             }
 
             throw;
         }
     }
 
-    private static bool IsAccepted(ValidationResult validation) => validation.Valid && validation.Code == ValidationCode.Valid;
+    /// <summary>
+    /// VALID, or HEARTBEAT_NOT_STARTED: a machine created a moment ago cannot have pinged yet, so a
+    /// policy that requires heartbeats reports it on every fresh activation. Rolling back on it
+    /// would make every such activation fail; the caller starts the heartbeat. Every other verdict
+    /// is a refusal.
+    /// </summary>
+    private static bool IsAccepted(ValidationResult validation) =>
+        validation.Code is ValidationCode.HeartbeatNotStarted || (validation.Valid && validation.Code == ValidationCode.Valid);
 
     /// <summary>Deletes the machine this activation created and throws the verdict; never swallows a failed delete.</summary>
     private async Task RollBackAsync(Guid machineId, ValidationResult validation, CancellationToken cancellationToken)
@@ -199,7 +204,7 @@ public sealed partial class TamgaClient
         }
         catch (Exception rollbackFailure)
         {
-            throw new ActivationRejectedException(validation.Code, validation.Detail, machineId, rollbackFailure);
+            throw new ActivationRollbackFailedException(validation.Code, validation.Detail, machineId, rollbackFailure);
         }
 
         if (IsOverLimitCode(validation.Code))
@@ -661,7 +666,7 @@ public sealed partial class TamgaClient
             }
             catch (Exception rollbackFailure)
             {
-                throw new ActivationRejectedException(validation.Code, validation.Detail, machine.Id, rollbackFailure);
+                throw new ActivationRollbackFailedException(validation.Code, validation.Detail, machine.Id, rollbackFailure);
             }
 
             rolledBack = true;

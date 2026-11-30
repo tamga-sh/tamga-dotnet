@@ -621,6 +621,8 @@ public sealed class MachineFile
         // The server signs license_id and policy_id into every machine file it issues. The
         // repository's server-issued fixtures predate them, so the ids are required only when the
         // caller asks a question that needs them (and by VerifyLicenseAndMachine).
+        // TODO-MACH-IDS: tighten to "required on every verified .machine" once the server-produced
+        // fixtures are regenerated (contract revision log 2026-12-01, item 8).
         if (options.ExpectedLicenseId is { } expectedLicense)
         {
             RequireSignedId(machine.LicenseId, "license_id");

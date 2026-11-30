@@ -446,8 +446,10 @@ public class MachineFileFixtureTests
                 fixture.Fingerprint,
                 ClockAtIssue).Claims;
         }
-        catch (LicenseFileExpiredException ex)
+        catch (LicenseFileExpiredException ex) when (fixture.Expired)
         {
+            // Only a fixture the server issued already expired may be read this way; a live one
+            // that throws expired is a regression and must surface.
             return ex.Claims!;
         }
     }

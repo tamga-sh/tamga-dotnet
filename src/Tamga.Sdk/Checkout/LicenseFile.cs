@@ -522,8 +522,8 @@ public sealed class LicenseFile
     }
 
     /// <summary>
-    /// Everything after the signature: encryption requirement, decode, shape, key compare, time,
-    /// product/policy, license state, entitlements — in that order. Runs only on a file whose
+    /// Everything after the signature: encryption requirement, decode, shape, key compare,
+    /// product/policy, exp/iat, license state, entitlements — in that order. Runs only on a file whose
     /// signature has verified.
     /// </summary>
     private VerifiedLicenseFile Finish(string licenseKey, LicenseVerifyOptions options, long nowUnixSeconds, SigningKey? key)
@@ -545,6 +545,20 @@ public sealed class LicenseFile
             throw new LicenseKeyMismatchException("The license file was issued for a different license key than the one supplied.");
         }
 
+        // Product / policy come BEFORE every time and state check: an expired or suspended file of
+        // another product must say PRODUCT_MISMATCH, so the errors that carry the verified license
+        // (below) can only reach a grace-period handler for a license that passed this step.
+        var license = License.FromResource(payload.Data);
+        if (options.ExpectedProductId is { } expectedProduct && license.ProductId != expectedProduct)
+        {
+            throw new ProductMismatchException(expectedProduct, license.ProductId);
+        }
+
+        if (options.ExpectedPolicyIds is { } policies && (license.PolicyId is not { } policy || !policies.Contains(policy)))
+        {
+            throw new PolicyMismatchException(license.PolicyId, $"The verified license's policy {license.PolicyId} is not one of the accepted policies.");
+        }
+
         if (options.RequireExpiry && meta.ExpiresAt is null)
         {
             throw new ExpiryRequiredException("License file");
@@ -557,20 +571,9 @@ public sealed class LicenseFile
             throw new FileNotYetValidException(meta.IssuedAt);
         }
 
-        var license = License.FromResource(payload.Data);
         if (meta.ExpiresAt is { } exp && nowUnixSeconds - ClockSkewToleranceSeconds > exp)
         {
             throw new LicenseFileExpiredException(exp, license, meta);
-        }
-
-        if (options.ExpectedProductId is { } expectedProduct && license.ProductId != expectedProduct)
-        {
-            throw new ProductMismatchException(expectedProduct, license.ProductId);
-        }
-
-        if (options.ExpectedPolicyIds is { } policies && (license.PolicyId is not { } policy || !policies.Contains(policy)))
-        {
-            throw new PolicyMismatchException(license.PolicyId, $"The verified license's policy {license.PolicyId} is not one of the accepted policies.");
         }
 
         if (options.EnforceLicenseState)
