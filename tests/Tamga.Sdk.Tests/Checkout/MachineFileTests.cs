@@ -102,6 +102,17 @@ public class MachineFileTests
 
     // ── Payload parsing, on files that DID verify ────────────────────────────
 
+    [Theory]
+    [InlineData("{\"data\":null,\"meta\":{\"iat\":1,\"jti\":\"j\",\"kid\":\"k\"}}")]
+    public void VerifyAndDecrypt_RejectsNullPayloadData_AfterAValidSignature(string payloadJson)
+    {
+        var file = ParseSignedPlain(payloadJson, alreadyBase64: false, out var publicKey);
+
+        var ex = Record.Exception(() => file.VerifyAndDecrypt(LicenseScheme.Ed25519Sign, publicKey, "k", "fp", IssuedAt));
+
+        Assert.IsType<OfflineFileFormatException>(ex);
+    }
+
     [Fact]
     public void VerifyAndDecrypt_RejectsAPayloadThatIsNotJson()
     {

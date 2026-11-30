@@ -502,6 +502,12 @@ public sealed class MachineFile
                 "Machine file payload is missing the signed 'meta' claims (this looks like a pre-v2 file).");
         }
 
+        // An explicit `"data": null` binds despite `required`; only the server's key can sign one.
+        if (payload.Data is null)
+        {
+            throw new OfflineFileFormatException("Machine file payload is missing its 'data' resource.");
+        }
+
         return payload;
     }
 

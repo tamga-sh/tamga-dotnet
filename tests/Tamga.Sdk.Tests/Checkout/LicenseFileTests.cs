@@ -241,6 +241,20 @@ public class LicenseFileTests
         Assert.IsType<OfflineFileFormatException>(ex);
     }
 
+    [Theory]
+    [InlineData("{\"data\":null,\"meta\":{\"iat\":1,\"jti\":\"j\",\"kid\":\"k\"}}")]
+    public void VerifyAndDecrypt_Throws_OfflineFileFormatException_OnNullPayloadData_AfterAValidSignature(string payloadJson)
+    {
+        var (publicKey, privateKey) = GenerateKeyPair();
+        using var _ = privateKey;
+        var enc = Convert.ToBase64String(Encoding.UTF8.GetBytes(payloadJson));
+        var file = LicenseFile.Parse(BuildValidPem(privateKey, enc, "base64+ed25519+v2"));
+
+        var ex = Record.Exception(() => file.VerifyAndDecrypt(publicKey, "unused-for-plain-files"));
+
+        Assert.IsType<OfflineFileFormatException>(ex);
+    }
+
     [Fact]
     public void VerifyAndDecrypt_Throws_WhenSignatureInvalid()
     {
