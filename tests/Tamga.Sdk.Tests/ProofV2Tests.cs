@@ -147,4 +147,14 @@ public class ProofV2Tests : IDisposable
         Assert.Throws<ProofTooOldException>(() =>
             ProofV2Verifier.Verify(proof, Keys, Expect(), ProofMaxAge.Of(TimeSpan.FromSeconds(100)), new Clock(Iat + 101)));
     }
+
+    [Fact]
+    public void AMiddleSegmentThatIsNotValidBase64_EvenInTheUrlSafeAlphabet_IsAFormatError()
+    {
+        // One base64 character cannot encode a byte: the alphabet check passes, the decode fails.
+        var middle = "A";
+        var signature = SignatureAlgorithm.Ed25519.Sign(_key, Encoding.ASCII.GetBytes(middle));
+
+        Assert.Throws<OfflineFileFormatException>(() => Verify($"v2.{middle}.{B64Url(signature)}"));
+    }
 }

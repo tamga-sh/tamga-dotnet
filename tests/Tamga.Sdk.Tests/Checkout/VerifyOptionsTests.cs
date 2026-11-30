@@ -387,4 +387,56 @@ public class VerifyOptionsTests
             b.LicensePem(b.LicensePayload(), true), b.MachinePem(b.MachinePayload(), true),
             OfflineFileBuilder.LicenseKey, "not-this-machine", b.KeySet, Strict(Now)));
     }
+
+    // ── Convenience overloads, deconstruction and printing ───────────────────
+
+    [Fact]
+    public void TheLicenseOnlyOverloads_ReturnTheLicense_OnSingleKeyAndKeySetPaths()
+    {
+        using var b = new OfflineFileBuilder();
+        var file = LicenseFile.Parse(b.LicensePem(b.LicensePayload(), true));
+        var options = At(Now);
+
+        Assert.Equal(OfflineFileBuilder.LicenseId, file.VerifyAndDecrypt(b.PublicKey, OfflineFileBuilder.LicenseKey, options).Id);
+        Assert.Equal(OfflineFileBuilder.LicenseId, file.VerifyAndDecrypt(b.KeySet, OfflineFileBuilder.LicenseKey, options).Id);
+        Assert.Equal(OfflineFileBuilder.LicenseId, file.VerifyWithClaims(b.PublicKey, OfflineFileBuilder.LicenseKey, options).License.Id);
+    }
+
+    [Fact]
+    public void TheMachineOverloads_ReturnTheMachine_AndVerifiedRecordsDeconstructAndRedactTheirRawPayload()
+    {
+        using var b = new OfflineFileBuilder();
+        var file = MachineFile.Parse(b.MachinePem(b.MachinePayload(), true));
+        var options = MachineAt(Now);
+
+        var machine = file.VerifyAndDecrypt(LicenseScheme.Ed25519Sign, b.PublicKey, OfflineFileBuilder.LicenseKey, OfflineFileBuilder.Fingerprint, options);
+        var verified = file.VerifyWithClaims(LicenseScheme.Ed25519Sign, b.PublicKey, OfflineFileBuilder.LicenseKey, OfflineFileBuilder.Fingerprint, options);
+        var (deconstructedMachine, claims) = verified;
+        var (license, licenseClaims) = LicenseFile.Parse(b.LicensePem(b.LicensePayload(), true)).VerifyWithClaims(b.PublicKey, OfflineFileBuilder.LicenseKey, At(Now));
+
+        Assert.Equal(OfflineFileBuilder.MachineId, machine.Id);
+        Assert.Equal(machine.Id, deconstructedMachine.Id);
+        Assert.Equal(b.Kid, claims.KeyId);
+        Assert.Equal(OfflineFileBuilder.LicenseId, license.Id);
+        Assert.Equal(b.Kid, licenseClaims.KeyId);
+        Assert.DoesNotContain("m1", verified.ToString());
+        Assert.Contains("***", verified.ToString());
+    }
+
+    [Fact]
+    public void TheVerificationErrors_ExposeWhatTheyFound()
+    {
+        var product = new ProductMismatchException(Guid.NewGuid(), Guid.Empty);
+        var policy = new PolicyMismatchException(Guid.NewGuid(), "no");
+        var notYet = new FileNotYetValidException(42);
+        var tooOld = new ProofTooOldException(1, 2);
+
+        Assert.NotEqual(product.Expected, product.Actual);
+        Assert.NotNull(policy.Actual);
+        Assert.Equal(42, notYet.IssuedAt);
+        Assert.Contains("older", tooOld.Message);
+        Assert.Equal("ENCRYPTION_REQUIRED", new FileEncryptionRequiredException("License file").Code);
+        Assert.Equal("ENCRYPTION_REQUIRED", new EncryptionRequiredException(new TamgaApiError { Code = "ENCRYPTION_REQUIRED" }).Error.Code);
+        Assert.Null(new ActivationRejectedException(ValidationCode.Expired, "d", Guid.NewGuid(), null).RollbackException);
+    }
 }

@@ -642,4 +642,44 @@ public class HardeningOnlineTests
 
         Assert.IsType<TamgaInternalServerErrorException>(ex.RollbackException);
     }
+
+    [Fact]
+    public async Task ATransportError_ThatDoesNotMentionTheCredential_IsRethrownUntouched()
+    {
+        var options = new TamgaClientOptions
+        {
+            AccountId = "acct-1",
+            BaseUrl = "https://api.tamga.test",
+            Auth = new AuthTransport.Bearer(Secret),
+            MaxRetries = 0,
+        };
+        var original = new HttpRequestException("connection refused");
+        using var client = new TamgaClient(options, new HttpClient(new ThrowingHandler(original)));
+
+        var ex = await Assert.ThrowsAsync<HttpRequestException>(() => client.GetLicenseAsync(Guid.NewGuid()));
+
+        Assert.Same(original, ex);
+    }
+
+    private sealed class ThrowingHandler(Exception toThrow) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) => throw toThrow;
+    }
+
+    [Fact]
+    public async Task ATransportError_OnQueryAuthApiKey_AlsoNeverCarriesTheCredential()
+    {
+        var options = new TamgaClientOptions
+        {
+            AccountId = "acct-1",
+            BaseUrl = "https://api.tamga.test",
+            Auth = new AuthTransport.QueryAuth(Secret),
+            MaxRetries = 0,
+        };
+        using var client = new TamgaClient(options, new HttpClient(new LeakyHandler("timed out")));
+
+        var ex = await Assert.ThrowsAsync<HttpRequestException>(() => client.GetLicenseAsync(Guid.NewGuid()));
+
+        Assert.DoesNotContain(Secret, ex.ToString());
+    }
 }
