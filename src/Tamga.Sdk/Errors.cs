@@ -326,7 +326,12 @@ public sealed class LicenseFileExpiredException : Exception
     /// <summary>The <c>exp</c> claim, seconds since the Unix epoch.</summary>
     public long ExpiresAt { get; }
 
-    /// <summary>The verified license, for apps with a grace period. <see langword="null"/> when this exception was built without one (e.g. by a machine file).</summary>
+    /// <summary>
+    /// The verified license, for apps with a grace period. <see langword="null"/> when this exception was built without one (e.g. by a machine file).
+    /// The signature has verified, but the contract's check order raises this BEFORE the product and
+    /// policy checks: a grace-period handler must compare <c>License.ProductId</c> with its own product
+    /// before trusting the signed limits.
+    /// </summary>
     public Models.License? License { get; }
 
     /// <summary>The verified claims. See <see cref="License"/>.</summary>

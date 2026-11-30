@@ -594,8 +594,7 @@ public sealed class MachineFile
         // An encrypted file already proved the fingerprint by opening: the AES key is derived from
         // it. A plain one never touched it, so without this a plain .machine copies to any number
         // of machines.
-        if (!isEncrypted && !string.IsNullOrEmpty(fingerprint)
-            && !string.Equals(machine.Fingerprint, fingerprint, StringComparison.Ordinal))
+        if (!isEncrypted && !string.Equals(machine.Fingerprint, fingerprint, StringComparison.Ordinal))
         {
             throw new FingerprintMismatchException();
         }

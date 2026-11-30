@@ -169,4 +169,24 @@ public class HardeningVectorTests
                 throw new InvalidOperationException($"vector case '{name}' has no assertion — extend this test.");
         }
     }
+
+    [Fact]
+    public void ProofV2_RefusesAPaddedOrNonUrlSafeSignatureSegment()
+    {
+        var vectors = LoadVectors("offline-proof-v2.json");
+        var valid = vectors["cases"]!.AsArray().Single(c => c!["name"]!.GetValue<string>() == "valid")!["proof"]!.GetValue<string>();
+        var e = vectors["expected"]!;
+        var keySet = SigningKeySet.FromPublicKeys(vectors["public_key_b64"]!.GetValue<string>());
+        var expected = new ProofV2Expectations
+        {
+            AccountId = Guid.Parse(e["account_id"]!.GetValue<string>()),
+            MachineId = Guid.Parse(e["machine_id"]!.GetValue<string>()),
+            Fingerprint = e["fingerprint"]!.GetValue<string>(),
+        };
+
+        // The untouched proof verifies; the same bytes with base64 padding appended must not.
+        ProofV2Verifier.Verify(valid, keySet, expected, ProofMaxAge.Unlimited, new FixedClock(1764464400));
+        Assert.Throws<SignatureVerificationException>(() =>
+            ProofV2Verifier.Verify(valid + "==", keySet, expected, ProofMaxAge.Unlimited, new FixedClock(1764464400)));
+    }
 }

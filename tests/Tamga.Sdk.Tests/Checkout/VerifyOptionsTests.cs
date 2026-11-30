@@ -278,6 +278,16 @@ public class VerifyOptionsTests
     }
 
     [Fact]
+    public void APlainMachineFile_IsNotAccepted_WhenTheCallerPassesAnEmptyFingerprint()
+    {
+        using var b = new OfflineFileBuilder();
+        var pem = b.MachinePem(b.MachinePayload(), encrypted: false);
+
+        Assert.Throws<FingerprintMismatchException>(() => MachineFile.Parse(pem).VerifyWithKeySet(
+            LicenseScheme.Ed25519Sign, b.KeySet, OfflineFileBuilder.LicenseKey, string.Empty, MachineAt(Now)));
+    }
+
+    [Fact]
     public void MachineOptions_RequireEncryptedAndExpiry_AndTheExpectedLicenseAndPolicy()
     {
         using var b = new OfflineFileBuilder();

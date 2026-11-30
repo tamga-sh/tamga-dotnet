@@ -138,6 +138,12 @@ public sealed partial class TamgaClient : IDisposable
     /// request either way, same return type, and the timestamp actually gets written. Note that a
     /// proxy or middleware outside this SDK can add <c>Origin</c> to any transport; if that happens
     /// the fallback cannot fire, and only <see cref="ValidateByIdAsync"/> is safe.
+    /// <para>
+    /// <b>This GET form is not product-bound:</b> it takes no scope and its answer carries no
+    /// license to assert against. A client with <see cref="TamgaClientOptions.ProductId"/> set
+    /// therefore takes the same POST fallback as above, which carries <c>scope.product</c> and is
+    /// asserted client-side. Prefer <see cref="ValidateByIdAsync"/> directly in a product-bound app.
+    /// </para>
     /// </remarks>
     public async Task<QuickValidationResult> QuickValidateAsync(Guid licenseId, CancellationToken cancellationToken = default)
     {

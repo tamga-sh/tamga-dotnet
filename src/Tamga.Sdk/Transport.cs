@@ -764,7 +764,7 @@ public sealed class TamgaTransport
                 // Query-string auth puts the credential in the URL, and a handler or proxy layer may
                 // echo that URL into its message. A fresh exception with the query removed, and no
                 // inner chain that could still carry it, keeps it out of logs and crash reports.
-                throw new HttpRequestException(StripQuery(ex.Message, request.RequestUri), inner: null, ex.StatusCode);
+                throw new HttpRequestException(ex.HttpRequestError, StripQuery(ex.Message, request.RequestUri), inner: null, ex.StatusCode);
             }
 
             if (response.StatusCode != HttpStatusCode.TooManyRequests

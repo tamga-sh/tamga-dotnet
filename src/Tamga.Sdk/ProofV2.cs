@@ -209,6 +209,13 @@ public static class ProofV2Verifier
 
     private static byte[]? DecodeBase64Url(string value)
     {
+        // Strictly the base64url alphabet, unpadded: '+', '/', '=' and whitespace would make the
+        // (unsigned-by-itself) signature segment malleable.
+        if (value.Length == 0 || value.Any(c => !(char.IsAsciiLetterOrDigit(c) || c is '-' or '_')))
+        {
+            return null;
+        }
+
         var padded = value.Replace('-', '+').Replace('_', '/');
         padded = padded.PadRight(padded.Length + ((4 - (padded.Length % 4)) % 4), '=');
         try

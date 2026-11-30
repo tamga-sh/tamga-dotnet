@@ -475,4 +475,98 @@ public class HardeningOnlineTests
         Assert.Throws<ArgumentOutOfRangeException>(() => ProofMaxAge.Of(TimeSpan.FromSeconds(-1)));
         Assert.Null(ProofMaxAge.Unlimited.Value);
     }
+
+    // ── Review follow-ups ────────────────────────────────────────────────────
+
+    /// <summary>Signs a response exactly as the contract's A5 describes, with a fresh test key.</summary>
+    private sealed class TestSigner : IDisposable
+    {
+        private readonly NSec.Cryptography.Key _key = NSec.Cryptography.Key.Create(NSec.Cryptography.SignatureAlgorithm.Ed25519);
+
+        public string PublicKeyB64 => Convert.ToBase64String(_key.PublicKey.Export(NSec.Cryptography.KeyBlobFormat.RawPublicKey));
+
+        public HttpResponseMessage Sign(string method, string path, string nonce, string body, long created)
+        {
+            var kid = Tamga.Sdk.Crypto.Ed25519.KeyId(PublicKeyB64);
+            var digest = "sha-256=:" + Convert.ToBase64String(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(body))) + ":";
+            var parameters = $"(\"@status\" \"content-digest\" \"@method\";req \"@path\";req);created={created};keyid=\"{kid}\";alg=\"ed25519\";nonce=\"{nonce}\"";
+            var signatureBase = string.Join('\n', "\"@status\": 200", $"\"content-digest\": {digest}", $"\"@method\";req: {method}", $"\"@path\";req: {path}", $"\"@signature-params\": {parameters}");
+            var signature = NSec.Cryptography.SignatureAlgorithm.Ed25519.Sign(_key, System.Text.Encoding.UTF8.GetBytes(signatureBase));
+            var response = MockHttpMessageHandler.MakeResponse(HttpStatusCode.OK, body, "application/json");
+            response.Headers.TryAddWithoutValidation("Content-Digest", digest);
+            response.Headers.TryAddWithoutValidation("Signature-Input", "sig1=" + parameters);
+            response.Headers.TryAddWithoutValidation("Signature", $"sig1=:{Convert.ToBase64String(signature)}:");
+            return response;
+        }
+
+        public void Dispose() => _key.Dispose();
+    }
+
+    [Fact]
+    public async Task ASignedQuickValidateAnswer_VerifiesAgainstItsTopLevelTimestamp()
+    {
+        using var signer = new TestSigner();
+        var licenseId = Guid.NewGuid();
+        const string nonce = "abcdefghijklmnopqrstuvwxyz012345";
+        var ts = DateTimeOffset.UtcNow;
+        var body = $"{{\"ts\":\"{ts:O}\",\"valid\":true,\"detail\":\"ok\",\"code\":\"VALID\"}}";
+        var handler = new MockHttpMessageHandler();
+        handler.Enqueue(_ => signer.Sign("GET", $"/v1/accounts/acct-1/licenses/{licenseId}/actions/validate", nonce, body, ts.ToUnixTimeSeconds()));
+        var options = new TamgaClientOptions
+        {
+            AccountId = "acct-1",
+            BaseUrl = "https://api.tamga.test",
+            ResponseSigning = new ResponseSigningOptions(Tamga.Sdk.Checkout.SigningKeySet.FromPublicKeys(signer.PublicKeyB64), Require: true),
+            NonceFactory = () => nonce,
+        };
+        using var client = new TamgaClient(options, new HttpClient(handler));
+
+        var result = await client.QuickValidateAsync(licenseId);
+
+        Assert.True(result.Valid);
+        Assert.Equal("GET", handler.Requests[0].Request.Method.Method);
+    }
+
+    [Fact]
+    public async Task Activate_RollsBackTheMachine_WhenTheValidationAnswerIsRefusedAsUnsigned()
+    {
+        var handler = new MockHttpMessageHandler();
+        var machineId = Guid.NewGuid();
+        var licenseId = Guid.NewGuid();
+        handler.Enqueue(HttpStatusCode.OK, MachineJson(machineId));
+        handler.Enqueue(HttpStatusCode.OK, Validation(licenseId, Product, Policy));
+        handler.Enqueue(HttpStatusCode.NoContent, "");
+        var options = new TamgaClientOptions
+        {
+            AccountId = "acct-1",
+            BaseUrl = "https://api.tamga.test",
+            ResponseSigning = new ResponseSigningOptions(Tamga.Sdk.Checkout.SigningKeySet.FromPublicKeys("ebVWLo/mVPlAeLES6KmLp5AfhTrmlb7X4OORC60ElmQ="), Require: true),
+        };
+        using var client = new TamgaClient(options, new HttpClient(handler));
+
+        await Assert.ThrowsAsync<ResponseSignatureMissingException>(() => Activate(client, licenseId));
+
+        Assert.Equal(HttpMethod.Delete, handler.Requests[2].Request.Method);
+    }
+
+    [Fact]
+    public async Task Activate_CarriesBothFailures_WhenTheRefusedAnswersRollbackAlsoFails()
+    {
+        var handler = new MockHttpMessageHandler();
+        handler.Enqueue(HttpStatusCode.OK, MachineJson(Guid.NewGuid()));
+        handler.Enqueue(HttpStatusCode.OK, Validation(Guid.NewGuid(), Product, Policy));
+        handler.Enqueue(HttpStatusCode.InternalServerError, """{"errors":[{"status":"500","code":"INTERNAL_SERVER_ERROR","detail":"boom"}]}""");
+        var options = new TamgaClientOptions
+        {
+            AccountId = "acct-1",
+            BaseUrl = "https://api.tamga.test",
+            ResponseSigning = new ResponseSigningOptions(Tamga.Sdk.Checkout.SigningKeySet.FromPublicKeys("ebVWLo/mVPlAeLES6KmLp5AfhTrmlb7X4OORC60ElmQ="), Require: true),
+        };
+        using var client = new TamgaClient(options, new HttpClient(handler));
+
+        var ex = await Assert.ThrowsAsync<AggregateException>(() => Activate(client, Guid.NewGuid()));
+
+        Assert.Contains(ex.InnerExceptions, e => e is ResponseSignatureMissingException);
+        Assert.Contains(ex.InnerExceptions, e => e is TamgaInternalServerErrorException);
+    }
 }

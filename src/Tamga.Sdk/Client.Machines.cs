@@ -144,7 +144,7 @@ public sealed partial class TamgaClient
         // A create-time limit rejection propagates as-is: no machine row was written, so running
         // the validate/delete rollback below would delete nothing and only obscure the cause.
         var machine = await CreateMachineAsync(request, cancellationToken).ConfigureAwait(false);
-        var validation = await ValidateByIdAsync(request.LicenseId, scope, cancellationToken: cancellationToken).ConfigureAwait(false);
+        var validation = await ValidateOrRollBackAsync(machine.Id, request.LicenseId, scope, cancellationToken).ConfigureAwait(false);
 
         if (deleteOnOverLimit && !IsAccepted(validation))
         {
@@ -157,6 +157,35 @@ public sealed partial class TamgaClient
         return (machine, validation);
     }
 
+    /// <summary>
+    /// Validates, and if the ANSWER is refused as unauthentic (a failed or missing response
+    /// signature) deletes the machine just created before rethrowing — the verdict is untrustworthy,
+    /// not unknown, so the seat must not be left behind. A network failure still propagates untouched.
+    /// </summary>
+    private async Task<ValidationResult> ValidateOrRollBackAsync(Guid machineId, Guid licenseId, Scope? scope, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await ValidateByIdAsync(licenseId, scope, cancellationToken: cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception refused) when (refused is ResponseSignatureInvalidException or ResponseSignatureMissingException)
+        {
+            try
+            {
+                await DeleteMachineAsync(machineId, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception rollbackFailure)
+            {
+                throw new AggregateException(
+                    $"The validation answer was refused ({((OfflineVerificationException)refused).Code}) AND deleting machine {machineId} failed; the seat may still be held.",
+                    refused,
+                    rollbackFailure);
+            }
+
+            throw;
+        }
+    }
+
     private static bool IsAccepted(ValidationResult validation) => validation.Valid && validation.Code == ValidationCode.Valid;
 
     /// <summary>Deletes the machine this activation created and throws the verdict; never swallows a failed delete.</summary>
@@ -164,9 +193,11 @@ public sealed partial class TamgaClient
     {
         try
         {
-            await DeleteMachineAsync(machineId, cancellationToken).ConfigureAwait(false);
+            // Not the caller's token: a cancellation that arrives after the machine was created must
+            // not leave the seat behind, and the cancellation is the signal to clean up.
+            await DeleteMachineAsync(machineId, CancellationToken.None).ConfigureAwait(false);
         }
-        catch (Exception rollbackFailure) when (rollbackFailure is not OperationCanceledException)
+        catch (Exception rollbackFailure)
         {
             throw new ActivationRejectedException(validation.Code, validation.Detail, machineId, rollbackFailure);
         }
@@ -612,7 +643,9 @@ public sealed partial class TamgaClient
             alreadyActivated = true;
         }
 
-        var validation = await ValidateByIdAsync(request.LicenseId, scope, cancellationToken: cancellationToken).ConfigureAwait(false);
+        var validation = alreadyActivated
+            ? await ValidateByIdAsync(request.LicenseId, scope, cancellationToken: cancellationToken).ConfigureAwait(false)
+            : await ValidateOrRollBackAsync(machine.Id, request.LicenseId, scope, cancellationToken).ConfigureAwait(false);
 
         var rolledBack = false;
         if (deleteOnOverLimit && !alreadyActivated && !IsAccepted(validation))
@@ -624,9 +657,9 @@ public sealed partial class TamgaClient
 
             try
             {
-                await DeleteMachineAsync(machine.Id, cancellationToken).ConfigureAwait(false);
+                await DeleteMachineAsync(machine.Id, CancellationToken.None).ConfigureAwait(false);
             }
-            catch (Exception rollbackFailure) when (rollbackFailure is not OperationCanceledException)
+            catch (Exception rollbackFailure)
             {
                 throw new ActivationRejectedException(validation.Code, validation.Detail, machine.Id, rollbackFailure);
             }

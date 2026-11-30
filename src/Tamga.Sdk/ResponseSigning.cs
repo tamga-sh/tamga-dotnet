@@ -34,7 +34,7 @@ internal static partial class ResponseSignatureVerifier
     private const int NonceBytes = 24;
     private const long MaxSkewSeconds = 60;
 
-    [GeneratedRegex("^sig1=\\(\"@status\" \"content-digest\" \"@method\";req \"@path\";req\\);created=(\\d{1,12});keyid=\"([0-9a-f]{16})\";alg=\"ed25519\";nonce=\"([A-Za-z0-9_-]{16,64})\"$", RegexOptions.CultureInvariant)]
+    [GeneratedRegex("^sig1=\\(\"@status\" \"content-digest\" \"@method\";req \"@path\";req\\);created=([0-9]{1,12});keyid=\"([0-9a-f]{16})\";alg=\"ed25519\";nonce=\"([A-Za-z0-9_-]{16,64})\"\\z", RegexOptions.CultureInvariant)]
     private static partial Regex SignatureInputPattern();
 
     /// <summary>24 CSPRNG bytes as base64url without padding — 32 characters.</summary>
@@ -165,10 +165,15 @@ internal static partial class ResponseSignatureVerifier
         try
         {
             using var document = JsonDocument.Parse(body);
-            if (document.RootElement.ValueKind == JsonValueKind.Object
-                && document.RootElement.TryGetProperty("meta", out var meta)
-                && meta.ValueKind == JsonValueKind.Object
-                && meta.TryGetProperty("ts", out var ts)
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                return false;
+            }
+
+            // Validate answers carry `meta.ts`; the flat quick-validate answer carries a top-level `ts`.
+            var holder = root.TryGetProperty("meta", out var meta) && meta.ValueKind == JsonValueKind.Object ? meta : root;
+            if (holder.TryGetProperty("ts", out var ts)
                 && ts.ValueKind == JsonValueKind.String
                 && ts.TryGetDateTimeOffset(out var parsed))
             {
