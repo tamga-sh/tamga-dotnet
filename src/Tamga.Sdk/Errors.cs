@@ -168,7 +168,7 @@ public sealed class FingerprintTakenException : TamgaApiException
     /// </summary>
     /// <remarks>
     /// The server names it exactly when that machine is on the license the request asked for, so
-    /// a non-null value is safe to adopt — <see cref="TamgaClient.ActivateMachineIdempotentAsync"/>
+    /// a non-null value is safe to adopt — <see cref="TamgaClient.ActivateMachineIdempotentAsync(CreateMachineRequest, bool, CancellationToken)"/>
     /// reads it by id instead of searching. <see langword="null"/> means one of: an older server
     /// that sends no <c>meta</c>; a cross-license conflict (never carries one); a component
     /// conflict; or a <c>meta</c> that did not hold a UUID string under <c>machineId</c>. None of
@@ -614,7 +614,7 @@ public sealed class TamgaInternalServerErrorException : TamgaApiException
 /// through the policy's overage strategy, so under <c>ALLOW_ACCESS</c> or
 /// <c>ALLOW_1_25X_OVERAGE</c> the create still succeeds and the limit surfaces only at validate.
 /// <see cref="EquivalentValidationCode"/> normalizes the two so a caller can dispatch on one value
-/// whichever path it arrived by — see <see cref="TamgaClient.ActivateMachineAsync"/>.
+/// whichever path it arrived by — see <see cref="TamgaClient.ActivateMachineAsync(CreateMachineRequest, bool, CancellationToken)"/>.
 /// </remarks>
 public abstract class TamgaLimitExceededException : TamgaApiException
 {
@@ -733,7 +733,7 @@ public sealed class MeterLimitExceededException : TamgaApiException
 }
 
 /// <summary>
-/// Thrown by <see cref="TamgaClient.ActivateMachineAsync"/> when the create succeeded, license
+/// Thrown by <see cref="TamgaClient.ActivateMachineAsync(CreateMachineRequest, bool, CancellationToken)"/> when the create succeeded, license
 /// validation then answered an over-limit code, and — because <c>deleteOnOverLimit</c> was
 /// <see langword="true"/> — the machine was deleted again. Built client-side; no server error
 /// occurred.
@@ -760,8 +760,8 @@ public sealed class MeterLimitExceededException : TamgaApiException
 /// overage with one value.
 /// </para>
 /// <para>
-/// Only <see cref="TamgaClient.ActivateMachineAsync"/> throws it.
-/// <see cref="TamgaClient.ActivateMachineIdempotentAsync"/> reports the same outcome as
+/// Only <see cref="TamgaClient.ActivateMachineAsync(CreateMachineRequest, bool, CancellationToken)"/> throws it.
+/// <see cref="TamgaClient.ActivateMachineIdempotentAsync(CreateMachineRequest, bool, CancellationToken)"/> reports the same outcome as
 /// <see cref="Models.MachineActivation.RolledBack"/> instead, because its result type has room to
 /// say so.
 /// </para>
@@ -905,7 +905,7 @@ public abstract class TamgaLicenseAuthException : TamgaApiException
 /// </para>
 /// <para>
 /// <see cref="MachineOverLimitException"/> is likewise absent, for the opposite reason: it is
-/// built client-side by <see cref="TamgaClient.ActivateMachineAsync"/> from a validate-time
+/// built client-side by <see cref="TamgaClient.ActivateMachineAsync(CreateMachineRequest, bool, CancellationToken)"/> from a validate-time
 /// <c>meta.code</c>, which is not an error-envelope code.
 /// </para>
 /// </remarks>

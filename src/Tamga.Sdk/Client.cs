@@ -69,14 +69,29 @@ public sealed partial class TamgaClient : IDisposable
     // ---------------------------------------------------------------
 
     /// <summary><c>POST /licenses/actions/validate-key</c> — validates by raw license key. No scope support.</summary>
-    public async Task<ValidationResult> ValidateByKeyAsync(string key, CancellationToken cancellationToken = default)
+    public Task<ValidationResult> ValidateByKeyAsync(string key, CancellationToken cancellationToken = default) =>
+        ValidateByKeyAsync(key, scope: null, cancellationToken);
+
+    /// <summary>
+    /// <c>POST /licenses/actions/validate-key</c> with a <see cref="Scope"/> (a top-level member next
+    /// to <c>key</c>). Pin at least <see cref="Scope.Product"/> — or set
+    /// <see cref="TamgaClientOptions.ProductId"/> — because one account serves every product, and a
+    /// valid key for product A is otherwise "valid" in product B.
+    /// </summary>
+    /// <remarks>
+    /// A server that predates scope support on this route silently drops the member, so the scope is
+    /// also asserted client-side against the returned license (see
+    /// <see cref="TamgaClientOptions.ProductId"/>). <c>Version</c>/<c>Checksum</c> are never sent.
+    /// </remarks>
+    public async Task<ValidationResult> ValidateByKeyAsync(string key, Scope? scope, CancellationToken cancellationToken = default)
     {
+        var effective = EffectiveScope(scope);
         var doc = await _transport.SendJsonApiAsync<LicenseAttributes>(
             HttpMethod.Post,
             "/licenses/actions/validate-key",
-            jsonBody: new ValidateByKeyRequest { Key = key },
+            jsonBody: new ValidateByKeyRequest { Key = key, Scope = effective },
             cancellationToken: cancellationToken).ConfigureAwait(false);
-        return BuildValidationResult(doc);
+        return BuildValidationResult(doc, effective);
     }
 
     /// <summary>
@@ -90,8 +105,9 @@ public sealed partial class TamgaClient : IDisposable
         bool skipTouch = false,
         CancellationToken cancellationToken = default)
     {
-        object? body = scope is not null || skipTouch
-            ? new ValidateByIdRequest { Meta = new ValidateByIdRequestMeta { Scope = scope, SkipTouch = skipTouch } }
+        var effective = EffectiveScope(scope);
+        object? body = effective is not null || skipTouch
+            ? new ValidateByIdRequest { Meta = new ValidateByIdRequestMeta { Scope = effective, SkipTouch = skipTouch } }
             : null;
 
         var doc = await _transport.SendJsonApiAsync<LicenseAttributes>(
@@ -99,7 +115,7 @@ public sealed partial class TamgaClient : IDisposable
             $"/licenses/{licenseId}/actions/validate",
             jsonBody: body,
             cancellationToken: cancellationToken).ConfigureAwait(false);
-        return BuildValidationResult(doc);
+        return BuildValidationResult(doc, effective);
     }
 
     /// <summary>
@@ -125,7 +141,10 @@ public sealed partial class TamgaClient : IDisposable
     /// </remarks>
     public async Task<QuickValidationResult> QuickValidateAsync(Guid licenseId, CancellationToken cancellationToken = default)
     {
-        if (Options.Auth is AuthTransport.Cookie)
+        // The GET form takes no scope, and its flat answer carries no license to assert against, so
+        // a product-pinned client cannot use it: it takes the POST form, which can carry the scope
+        // and be asserted. Same fallback, same shape, as the Cookie transport below.
+        if (Options.Auth is AuthTransport.Cookie || Options.ProductId is not null)
         {
             var validated = await ValidateByIdAsync(licenseId, cancellationToken: cancellationToken).ConfigureAwait(false);
             return new QuickValidationResult
@@ -210,12 +229,48 @@ public sealed partial class TamgaClient : IDisposable
     // Internal mapping helpers
     // ---------------------------------------------------------------
 
-    private static ValidationResult BuildValidationResult(JsonApiDocument<LicenseAttributes> doc)
+    private static ValidationResult BuildValidationResult(JsonApiDocument<LicenseAttributes> doc, Scope? effectiveScope = null)
     {
         var license = MapLicense(doc);
         var meta = doc.Meta?.Deserialize<ValidationMeta>(TamgaJsonOptions.Default)
             ?? throw new TamgaApiException(new TamgaApiError { Status = 200, Code = "MISSING_META", Detail = "Validation response had no meta object." });
-        return new ValidationResult { License = license, Meta = meta };
+        return new ValidationResult { License = license, Meta = AssertScope(meta, license, effectiveScope) };
+    }
+
+    /// <summary>Merges <see cref="TamgaClientOptions.ProductId"/> into <paramref name="scope"/>; an explicit product wins.</summary>
+    private Scope? EffectiveScope(Scope? scope) =>
+        Options.ProductId is { } pinned && scope?.Product is null
+            ? (scope ?? new Scope()) with { Product = pinned }
+            : scope;
+
+    /// <summary>
+    /// Defence in depth: whatever the server said, a license that provably belongs to another
+    /// product or policy than the scope asked for is not valid here. Runs only on ids the response
+    /// actually carries — an older server that sends none cannot be asserted against.
+    /// </summary>
+    private static ValidationMeta AssertScope(ValidationMeta meta, License license, Scope? scope)
+    {
+        if (scope?.Product is { } product && license.ProductId is { } actualProduct && actualProduct != product)
+        {
+            return meta with
+            {
+                Valid = false,
+                Code = ValidationCode.ProductScopeMismatch,
+                Detail = "The license belongs to a different product than the one this client is scoped to.",
+            };
+        }
+
+        if (scope?.Policy is { } policy && license.PolicyId is { } actualPolicy && actualPolicy != policy)
+        {
+            return meta with
+            {
+                Valid = false,
+                Code = ValidationCode.PolicyScopeMismatch,
+                Detail = "The license belongs to a different policy than the one this client is scoped to.",
+            };
+        }
+
+        return meta;
     }
 
     private static License MapLicense(JsonApiDocument<LicenseAttributes> doc) =>

@@ -74,6 +74,9 @@ public sealed partial class TamgaClient
             throw new TamgaApiException(new TamgaApiError { Status = 200, Code = "MISSING_PROOF", Detail = "Offline proof response had no meta.proof." });
         }
 
-        return MachineProof.Parse(proofString);
+        var proof = MachineProof.Parse(proofString);
+        return meta.TryGetProperty("proof_v2", out var v2) && v2.ValueKind == JsonValueKind.String
+            ? proof.WithProofV2(v2.GetString())
+            : proof;
     }
 }

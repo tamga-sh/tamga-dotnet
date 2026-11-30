@@ -487,7 +487,7 @@ public sealed record ValidationMeta
 }
 
 /// <summary>
-/// Result of <see cref="TamgaClient.ValidateByKeyAsync"/> or <see cref="TamgaClient.ValidateByIdAsync"/>:
+/// Result of <see cref="TamgaClient.ValidateByKeyAsync(string, CancellationToken)"/> or <see cref="TamgaClient.ValidateByIdAsync"/>:
 /// the JSON:API license resource plus its validation <see cref="ValidationMeta"/>.
 /// </summary>
 public sealed record ValidationResult

@@ -81,17 +81,34 @@ public sealed partial class TamgaClient
     /// file. Returns the parsed, UNVERIFIED <see cref="LicenseFile"/> — call
     /// <see cref="LicenseFile.Verify"/> or <see cref="LicenseFile.VerifyAndDecrypt(System.ReadOnlySpan{byte}, string)"/> separately.
     /// </summary>
+    /// <param name="licenseId">The license to check out.</param>
+    /// <param name="encrypt">
+    /// Whether the file's payload is encrypted. <see langword="null"/> (the default) means
+    /// <see langword="true"/> under license-key authentication
+    /// (<see cref="AuthTransport.License"/>/<see cref="AuthTransport.BasicLicense"/>) and
+    /// <see langword="false"/> otherwise: a server that enforces the rule answers
+    /// <c>422 ENCRYPTION_REQUIRED</c> (<see cref="EncryptionRequiredException"/>) to a license-key
+    /// bearer asking for a plain file, and a plain file is readable by anyone who holds it.
+    /// </param>
+    /// <param name="ttl">
+    /// Validity in seconds. The server caps <c>exp</c> at the license's own expiry (omitting
+    /// <paramref name="ttl"/> on a license that has an expiry yields that expiry); a perpetual
+    /// license checked out without a ttl yields a file with no <c>exp</c> that never expires — on
+    /// purpose, for on-premises sites that cannot reach Tamga. Pass a ttl, or set
+    /// <see cref="LicenseVerifyOptions.RequireExpiry"/>, to bound the offline period.
+    /// </param>
+    /// <param name="cancellationToken">Cancels the request.</param>
     /// <exception cref="UnsupportedAlgorithmException">The server's certificate is not a format-v2 file — <see cref="LicenseFile.Parse"/> refuses it here, at checkout, rather than at the first verify. Only a server predating format v2 can produce this.</exception>
     public async Task<LicenseFile> CheckOutLicenseAsync(
         Guid licenseId,
-        bool encrypt = false,
+        bool? encrypt = null,
         int? ttl = null,
         CancellationToken cancellationToken = default)
     {
         var doc = await _transport.SendJsonApiAsync<CheckoutFileAttributes>(
             HttpMethod.Post,
             $"/licenses/{licenseId}/actions/check-out",
-            jsonBody: new CheckOutRequest { Meta = new CheckOutRequestMeta { Encrypt = encrypt, Ttl = ttl } },
+            jsonBody: new CheckOutRequest { Meta = new CheckOutRequestMeta { Encrypt = ResolveEncrypt(encrypt), Ttl = ttl } },
             cancellationToken: cancellationToken).ConfigureAwait(false);
 
         return LicenseFile.Parse(RequireCertificate(doc));
@@ -111,7 +128,7 @@ public sealed partial class TamgaClient
     /// <exception cref="UnsupportedAlgorithmException">The server's certificate is not a format-v2 file — <see cref="MachineFile.Parse"/> refuses it here, at checkout, rather than at the first verify. Only a server predating format v2 can produce this.</exception>
     public async Task<MachineFile> CheckOutMachineAsync(
         Guid machineId,
-        bool encrypt = false,
+        bool? encrypt = null,
         int? ttl = null,
         CancellationToken cancellationToken = default)
     {
@@ -123,11 +140,14 @@ public sealed partial class TamgaClient
         var doc = await _transport.SendJsonApiAsync<CheckoutFileAttributes>(
             HttpMethod.Post,
             $"/machines/{machineId}/actions/check-out",
-            jsonBody: new CheckOutRequest { Meta = new CheckOutRequestMeta { Encrypt = encrypt, Ttl = ttl } },
+            jsonBody: new CheckOutRequest { Meta = new CheckOutRequestMeta { Encrypt = ResolveEncrypt(encrypt), Ttl = ttl } },
             cancellationToken: cancellationToken).ConfigureAwait(false);
 
         return MachineFile.Parse(RequireCertificate(doc));
     }
+
+    private bool ResolveEncrypt(bool? encrypt) =>
+        encrypt ?? Options.Auth is AuthTransport.License or AuthTransport.BasicLicense;
 
     private static string RequireCertificate(JsonApiDocument<CheckoutFileAttributes> doc)
     {

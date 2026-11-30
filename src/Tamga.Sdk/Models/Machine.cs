@@ -402,7 +402,7 @@ public sealed record UpdateMachineRequest
 }
 
 /// <summary>
-/// The outcome of <see cref="TamgaClient.ActivateMachineIdempotentAsync"/>: the machine that is
+/// The outcome of <see cref="TamgaClient.ActivateMachineIdempotentAsync(CreateMachineRequest, bool, CancellationToken)"/>: the machine that is
 /// now activated (or was, see <see cref="RolledBack"/>), the license verdict, and whether the
 /// machine already existed.
 /// </summary>
@@ -431,7 +431,7 @@ public sealed record MachineActivation
     ///
     /// It is also the flag that suppresses the over-limit rollback: a machine this call did not
     /// create is never deleted, however the validation comes back. See
-    /// <see cref="TamgaClient.ActivateMachineIdempotentAsync"/>.
+    /// <see cref="TamgaClient.ActivateMachineIdempotentAsync(CreateMachineRequest, bool, CancellationToken)"/>.
     /// </remarks>
     public bool AlreadyActivated { get; init; }
 
@@ -446,7 +446,7 @@ public sealed record MachineActivation
     /// answers <c>404</c>. Never <see langword="true"/> together with
     /// <see cref="AlreadyActivated"/> — an adopted machine is never deleted. This is the one place
     /// the SDK returns a deleted machine rather than throwing:
-    /// <see cref="TamgaClient.ActivateMachineAsync"/> throws
+    /// <see cref="TamgaClient.ActivateMachineAsync(CreateMachineRequest, bool, CancellationToken)"/> throws
     /// <see cref="MachineOverLimitException"/> for the same outcome because a tuple has nowhere to
     /// say it. Not <c>required</c>, so a caller constructing this record on 2.1.1 still compiles.
     /// </remarks>

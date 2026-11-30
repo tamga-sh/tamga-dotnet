@@ -1,0 +1,478 @@
+using System.Net;
+using System.Text.Json;
+using Tamga.Sdk.Models;
+using Tamga.Sdk.Tests.Support;
+using Xunit;
+
+namespace Tamga.Sdk.Tests;
+
+/// <summary>B2 / B5 / B6 and the new server codes: product pin, scope assertion, fail-closed activation, checkout defaults, redaction.</summary>
+public class HardeningOnlineTests
+{
+    private static readonly Guid Product = Guid.Parse("01936f3e-0000-7000-8000-00000000d001");
+    private static readonly Guid OtherProduct = Guid.Parse("01936f3e-0000-7000-8000-00000000d999");
+    private static readonly Guid Policy = Guid.Parse("01936f3e-0000-7000-8000-00000000c001");
+    private static readonly Guid OtherPolicy = Guid.Parse("01936f3e-0000-7000-8000-00000000c999");
+
+    private static (TamgaClient Client, MockHttpMessageHandler Handler) MakeClient(Guid? productId = null, AuthTransport? auth = null)
+    {
+        var handler = new MockHttpMessageHandler();
+        var options = new TamgaClientOptions { AccountId = "acct-1", BaseUrl = "https://api.tamga.test", ProductId = productId, Auth = auth };
+        return (new TamgaClient(options, new HttpClient(handler)), handler);
+    }
+
+    private static string Validation(Guid licenseId, Guid? product, Guid? policy, string code = "VALID", bool valid = true)
+    {
+        var attributes = new System.Text.Json.Nodes.JsonObject { ["key"] = "L", ["suspended"] = false };
+        if (product is not null)
+        {
+            attributes["product_id"] = product.ToString();
+        }
+
+        if (policy is not null)
+        {
+            attributes["policy_id"] = policy.ToString();
+        }
+
+        return new System.Text.Json.Nodes.JsonObject
+        {
+            ["data"] = new System.Text.Json.Nodes.JsonObject { ["type"] = "licenses", ["id"] = licenseId.ToString(), ["attributes"] = attributes },
+            ["meta"] = new System.Text.Json.Nodes.JsonObject { ["ts"] = "2026-11-30T00:00:00Z", ["valid"] = valid, ["detail"] = "detail", ["code"] = code },
+        }.ToJsonString();
+    }
+
+    private static string MachineJson(Guid machineId) => new System.Text.Json.Nodes.JsonObject
+    {
+        ["data"] = new System.Text.Json.Nodes.JsonObject
+        {
+            ["type"] = "machines",
+            ["id"] = machineId.ToString(),
+            ["attributes"] = new System.Text.Json.Nodes.JsonObject { ["fingerprint"] = "fp-1" },
+        },
+    }.ToJsonString();
+
+    // ── B5.1 / B2: scope on validate-key, the product pin ────────────────────
+
+    [Fact]
+    public async Task ValidateByKey_SendsTheScopeAsATopLevelMember()
+    {
+        var (client, handler) = MakeClient();
+        handler.Enqueue(HttpStatusCode.OK, Validation(Guid.NewGuid(), Product, Policy));
+
+        await client.ValidateByKeyAsync("KEY-1", new Scope { Product = Product, Policy = Policy });
+
+        using var body = JsonDocument.Parse(handler.Requests[0].Body!);
+        Assert.Equal("KEY-1", body.RootElement.GetProperty("key").GetString());
+        Assert.Equal(Product, body.RootElement.GetProperty("scope").GetProperty("product").GetGuid());
+        Assert.Equal(Policy, body.RootElement.GetProperty("scope").GetProperty("policy").GetGuid());
+    }
+
+    [Fact]
+    public async Task ValidateByKey_WithoutAnyScope_StillSendsTheFlatBody()
+    {
+        var (client, handler) = MakeClient();
+        handler.Enqueue(HttpStatusCode.OK, Validation(Guid.NewGuid(), Product, Policy));
+
+        await client.ValidateByKeyAsync("KEY-1");
+
+        using var body = JsonDocument.Parse(handler.Requests[0].Body!);
+        Assert.False(body.RootElement.TryGetProperty("scope", out _));
+    }
+
+    [Fact]
+    public async Task TheProductPin_IsMergedIntoValidateKey_AndValidateById_AndAnExplicitScopeWins()
+    {
+        var (client, handler) = MakeClient(Product);
+        handler.Enqueue(HttpStatusCode.OK, Validation(Guid.NewGuid(), Product, Policy));
+        handler.Enqueue(HttpStatusCode.OK, Validation(Guid.NewGuid(), Product, Policy));
+        handler.Enqueue(HttpStatusCode.OK, Validation(Guid.NewGuid(), OtherProduct, Policy));
+
+        await client.ValidateByKeyAsync("KEY-1");
+        await client.ValidateByIdAsync(Guid.NewGuid());
+        await client.ValidateByIdAsync(Guid.NewGuid(), new Scope { Product = OtherProduct });
+
+        Assert.Equal(Product, ScopedProduct(handler.Requests[0].Body!, "scope"));
+        Assert.Equal(Product, ScopedProduct(handler.Requests[1].Body!, "meta", "scope"));
+        Assert.Equal(OtherProduct, ScopedProduct(handler.Requests[2].Body!, "meta", "scope"));
+    }
+
+    private static Guid? ScopedProduct(string body, params string[] path)
+    {
+        var element = JsonDocument.Parse(body).RootElement;
+        foreach (var segment in path)
+        {
+            element = element.GetProperty(segment);
+        }
+
+        return element.GetProperty("product").GetGuid();
+    }
+
+    [Fact]
+    public async Task QuickValidate_OnAProductPinnedClient_TakesThePostFormThatCarriesTheScope()
+    {
+        var (client, handler) = MakeClient(Product);
+        handler.Enqueue(HttpStatusCode.OK, Validation(Guid.NewGuid(), Product, Policy));
+
+        var result = await client.QuickValidateAsync(Guid.NewGuid());
+
+        Assert.True(result.Valid);
+        Assert.Equal(HttpMethod.Post, handler.Requests[0].Request.Method);
+        Assert.Equal(Product, ScopedProduct(handler.Requests[0].Body!, "meta", "scope"));
+    }
+
+    [Fact]
+    public async Task QuickValidate_WithoutAPin_StillUsesTheGetForm()
+    {
+        var (client, handler) = MakeClient();
+        handler.Enqueue(HttpStatusCode.OK, """{"ts":"2026-11-30T00:00:00Z","valid":true,"detail":"ok","code":"VALID"}""", "application/json");
+
+        await client.QuickValidateAsync(Guid.NewGuid());
+
+        Assert.Equal(HttpMethod.Get, handler.Requests[0].Request.Method);
+    }
+
+    // ── B5.2: the client-side scope assertion ────────────────────────────────
+
+    [Fact]
+    public async Task AValidReplyForAnotherProduct_IsFlippedToProductScopeMismatch_WhateverTheServerSaid()
+    {
+        var (client, handler) = MakeClient(Product);
+        handler.Enqueue(HttpStatusCode.OK, Validation(Guid.NewGuid(), OtherProduct, Policy));
+
+        var result = await client.ValidateByKeyAsync("KEY-1");
+
+        Assert.False(result.Valid);
+        Assert.Equal(ValidationCode.ProductScopeMismatch, result.Code);
+    }
+
+    [Fact]
+    public async Task AValidReplyForAnotherPolicy_IsFlippedToPolicyScopeMismatch()
+    {
+        var (client, handler) = MakeClient();
+        handler.Enqueue(HttpStatusCode.OK, Validation(Guid.NewGuid(), Product, OtherPolicy));
+
+        var result = await client.ValidateByIdAsync(Guid.NewGuid(), new Scope { Policy = Policy });
+
+        Assert.False(result.Valid);
+        Assert.Equal(ValidationCode.PolicyScopeMismatch, result.Code);
+    }
+
+    [Fact]
+    public async Task TheAssertion_DoesNotFire_OnAMatchingReply_OrOneThatCarriesNoIds()
+    {
+        var (client, handler) = MakeClient(Product);
+        handler.Enqueue(HttpStatusCode.OK, Validation(Guid.NewGuid(), Product, Policy));
+        handler.Enqueue(HttpStatusCode.OK, Validation(Guid.NewGuid(), null, null));
+
+        Assert.True((await client.ValidateByKeyAsync("KEY-1")).Valid);
+        Assert.True((await client.ValidateByKeyAsync("KEY-1")).Valid);
+    }
+
+    // ── B5.3: activation fails closed ────────────────────────────────────────
+
+    private static Task<(Machine Machine, ValidationResult Validation)> Activate(TamgaClient client, Guid licenseId, Scope? scope = null) =>
+        client.ActivateMachineAsync(new CreateMachineRequest { Fingerprint = "fp-1", LicenseId = licenseId }, scope);
+
+    [Theory]
+    [InlineData("SUSPENDED")]
+    [InlineData("EXPIRED")]
+    [InlineData("FINGERPRINT_SCOPE_MISMATCH")]
+    public async Task Activate_RollsBackAndThrows_OnAnyNonValidVerdict(string code)
+    {
+        var (client, handler) = MakeClient();
+        var machineId = Guid.NewGuid();
+        var licenseId = Guid.NewGuid();
+        handler.Enqueue(HttpStatusCode.OK, MachineJson(machineId));
+        handler.Enqueue(HttpStatusCode.OK, Validation(licenseId, Product, Policy, code, valid: false));
+        handler.Enqueue(HttpStatusCode.NoContent, "");
+
+        var ex = await Assert.ThrowsAsync<ActivationRejectedException>(() => Activate(client, licenseId));
+
+        Assert.Equal(machineId, ex.MachineId);
+        Assert.Null(ex.RollbackException);
+        Assert.Equal(HttpMethod.Delete, handler.Requests[2].Request.Method);
+        Assert.Contains(machineId.ToString(), handler.Requests[2].Request.RequestUri!.AbsolutePath);
+    }
+
+    [Fact]
+    public async Task Activate_OnAProductMismatch_DeletesTheMachineItJustCreated()
+    {
+        var (client, handler) = MakeClient(Product);
+        var machineId = Guid.NewGuid();
+        var licenseId = Guid.NewGuid();
+        handler.Enqueue(HttpStatusCode.OK, MachineJson(machineId));
+        handler.Enqueue(HttpStatusCode.OK, Validation(licenseId, OtherProduct, Policy));
+        handler.Enqueue(HttpStatusCode.NoContent, "");
+
+        var ex = await Assert.ThrowsAsync<ActivationRejectedException>(() => Activate(client, licenseId));
+
+        Assert.Equal(ValidationCode.ProductScopeMismatch, ex.Code);
+        Assert.Equal(HttpMethod.Delete, handler.Requests[2].Request.Method);
+    }
+
+    [Fact]
+    public async Task Activate_ReportsAFailedRollback_CarryingBothFailures()
+    {
+        var (client, handler) = MakeClient();
+        var licenseId = Guid.NewGuid();
+        handler.Enqueue(HttpStatusCode.OK, MachineJson(Guid.NewGuid()));
+        handler.Enqueue(HttpStatusCode.OK, Validation(licenseId, Product, Policy, "SUSPENDED", valid: false));
+        handler.Enqueue(HttpStatusCode.InternalServerError, """{"errors":[{"status":"500","code":"INTERNAL_SERVER_ERROR","detail":"boom"}]}""");
+
+        var ex = await Assert.ThrowsAsync<ActivationRejectedException>(() => Activate(client, licenseId));
+
+        Assert.Equal(ValidationCode.Suspended, ex.Code);
+        Assert.IsType<TamgaInternalServerErrorException>(ex.RollbackException);
+        Assert.Contains("may still be held", ex.Message);
+    }
+
+    [Fact]
+    public async Task Activate_ReturnsTheTuple_OnAValidVerdict_AndSendsTheScope()
+    {
+        var (client, handler) = MakeClient();
+        var licenseId = Guid.NewGuid();
+        handler.Enqueue(HttpStatusCode.OK, MachineJson(Guid.NewGuid()));
+        handler.Enqueue(HttpStatusCode.OK, Validation(licenseId, Product, Policy));
+
+        var (_, validation) = await Activate(client, licenseId, new Scope { Product = Product });
+
+        Assert.True(validation.Valid);
+        Assert.Equal(2, handler.Requests.Count);
+        Assert.Equal(Product, ScopedProduct(handler.Requests[1].Body!, "meta", "scope"));
+    }
+
+    [Fact]
+    public async Task Activate_DeleteOnOverLimitFalse_IsTheExplicitOptOut()
+    {
+        var (client, handler) = MakeClient();
+        var licenseId = Guid.NewGuid();
+        handler.Enqueue(HttpStatusCode.OK, MachineJson(Guid.NewGuid()));
+        handler.Enqueue(HttpStatusCode.OK, Validation(licenseId, Product, Policy, "SUSPENDED", valid: false));
+
+        var (_, validation) = await client.ActivateMachineAsync(
+            new CreateMachineRequest { Fingerprint = "fp-1", LicenseId = licenseId }, deleteOnOverLimit: false);
+
+        Assert.Equal(ValidationCode.Suspended, validation.Code);
+        Assert.DoesNotContain(handler.Requests, r => r.Request.Method == HttpMethod.Delete);
+    }
+
+    [Fact]
+    public async Task ActivateIdempotent_RollsBackANonValidVerdict_AndNeverDeletesAnAdoptedMachine()
+    {
+        var (client, handler) = MakeClient();
+        var licenseId = Guid.NewGuid();
+        handler.Enqueue(HttpStatusCode.OK, MachineJson(Guid.NewGuid()));
+        handler.Enqueue(HttpStatusCode.OK, Validation(licenseId, Product, Policy, "EXPIRED", valid: false));
+        handler.Enqueue(HttpStatusCode.NoContent, "");
+
+        await Assert.ThrowsAsync<ActivationRejectedException>(() =>
+            client.ActivateMachineIdempotentAsync(new CreateMachineRequest { Fingerprint = "fp-1", LicenseId = licenseId }, new Scope { Product = Product }));
+
+        Assert.Equal(HttpMethod.Delete, handler.Requests[2].Request.Method);
+    }
+
+    // ── B5.5 checkout defaults and the new server codes ──────────────────────
+
+    private const string CheckoutBody = """{"data":{"type":"license-files","id":"01936f3e-0000-7000-8000-00000000b001","attributes":{"certificate":"-----BEGIN LICENSE FILE-----\nAAAA\n-----END LICENSE FILE-----","ttl":null}}}""";
+
+    [Theory]
+    [InlineData("license", null, true)]
+    [InlineData("basic-license", null, true)]
+    [InlineData("bearer", null, false)]
+    [InlineData("license", false, false)]
+    [InlineData("bearer", true, true)]
+    public async Task Checkout_EncryptDefault_FollowsTheAuthTransport(string auth, bool? explicitEncrypt, bool expected)
+    {
+        AuthTransport transport = auth switch
+        {
+            "license" => new AuthTransport.License("K"),
+            "basic-license" => new AuthTransport.BasicLicense("K"),
+            _ => new AuthTransport.Bearer("T"),
+        };
+        var (client, handler) = MakeClient(auth: transport);
+        handler.Enqueue(HttpStatusCode.OK, CheckoutBody);
+
+        // The certificate is not a valid file, so parsing throws after the request went out.
+        await Assert.ThrowsAnyAsync<Exception>(() => client.CheckOutLicenseAsync(Guid.NewGuid(), explicitEncrypt));
+
+        using var body = JsonDocument.Parse(handler.Requests[0].Body!);
+        Assert.Equal(expected, body.RootElement.GetProperty("meta").GetProperty("encrypt").GetBoolean());
+    }
+
+    [Theory]
+    [InlineData("ENCRYPTION_REQUIRED", typeof(EncryptionRequiredException))]
+    [InlineData("LICENSE_SUSPENDED", typeof(LicenseSuspendedException))]
+    [InlineData("LICENSE_EXPIRED", typeof(LicenseExpiredException))]
+    public async Task The422CheckoutCodes_ParseIntoTypedErrors(string code, Type expected)
+    {
+        var (client, handler) = MakeClient();
+        handler.Enqueue(HttpStatusCode.UnprocessableEntity, $$"""{"errors":[{"status":"422","code":"{{code}}","detail":"refused"}]}""");
+
+        var ex = await Assert.ThrowsAnyAsync<TamgaApiException>(() => client.CheckOutLicenseAsync(Guid.NewGuid()));
+
+        Assert.IsType(expected, ex);
+        Assert.Equal(code, ex.Error.Code);
+    }
+
+    // ── B6: secrets never print ──────────────────────────────────────────────
+
+    private const string Secret = "S3CR3T-credential-value";
+
+    public static TheoryData<AuthTransport> AuthRecords() => new()
+    {
+        new AuthTransport.License(Secret),
+        new AuthTransport.Bearer(Secret),
+        new AuthTransport.BasicEmailPassword("user@example.test", Secret),
+        new AuthTransport.BasicToken(Secret),
+        new AuthTransport.BasicLicense(Secret),
+        new AuthTransport.QueryToken(Secret),
+        new AuthTransport.QueryAuth(Secret),
+        new AuthTransport.Cookie(Secret, "https://app.example.test"),
+    };
+
+    [Theory]
+    [MemberData(nameof(AuthRecords))]
+    public void EveryAuthRecord_RedactsItsCredential_InToString(AuthTransport auth)
+    {
+        Assert.DoesNotContain(Secret, auth.ToString());
+        Assert.Contains("***", auth.ToString());
+    }
+
+    [Fact]
+    public void TheClientOptions_TheClient_AndTheLicenseModel_NeverPrintACredential()
+    {
+        var options = new TamgaClientOptions
+        {
+            AccountId = "acct-1",
+            BaseUrl = "https://api.tamga.test",
+            Auth = new AuthTransport.License(Secret),
+            Otp = Secret,
+        };
+        using var client = new TamgaClient(options);
+        var license = new License { Id = Guid.NewGuid(), Key = Secret };
+
+        Assert.DoesNotContain(Secret, options.ToString());
+        Assert.DoesNotContain(Secret, client.ToString());
+        Assert.DoesNotContain(Secret, license.ToString());
+        Assert.DoesNotContain(Secret, new ValidationResult { License = license, Meta = new ValidationMeta() }.ToString());
+        Assert.DoesNotContain(Secret, new ValidateByKeyRequest { Key = Secret }.ToString());
+        Assert.DoesNotContain(Secret, new LicenseAttributes { Key = Secret }.ToString());
+    }
+
+    private sealed class LeakyHandler(string message) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            throw new HttpRequestException($"{message} {request.RequestUri}", new InvalidOperationException(request.RequestUri!.Query));
+    }
+
+    [Fact]
+    public async Task ATransportError_OnQueryAuth_NeverCarriesTheCredential_InItsMessageOrInnerChain()
+    {
+        var options = new TamgaClientOptions
+        {
+            AccountId = "acct-1",
+            BaseUrl = "https://api.tamga.test",
+            Auth = new AuthTransport.QueryToken(Secret),
+            MaxRetries = 0,
+        };
+        using var client = new TamgaClient(options, new HttpClient(new LeakyHandler("connection refused")));
+
+        var ex = await Assert.ThrowsAsync<HttpRequestException>(() => client.GetLicenseAsync(Guid.NewGuid()));
+
+        Assert.DoesNotContain(Secret, ex.ToString());
+        Assert.Contains("connection refused", ex.Message);
+    }
+
+    // ── A5 odds and ends the vectors do not cover ────────────────────────────
+
+    private static TamgaClient SigningClient(MockHttpMessageHandler handler, bool require)
+    {
+        var keySet = Tamga.Sdk.Checkout.SigningKeySet.FromPublicKeys("ebVWLo/mVPlAeLES6KmLp5AfhTrmlb7X4OORC60ElmQ=");
+        var options = new TamgaClientOptions
+        {
+            AccountId = "acct-1",
+            BaseUrl = "https://api.tamga.test",
+            ResponseSigning = new ResponseSigningOptions(keySet, require),
+        };
+        return new TamgaClient(options, new HttpClient(handler));
+    }
+
+    [Fact]
+    public async Task AnUnsignedAnswer_IsRefused_WhenSigningIsRequired_AndPassesThroughOtherwise()
+    {
+        var handler = new MockHttpMessageHandler();
+        handler.Enqueue(HttpStatusCode.OK, Validation(Guid.NewGuid(), Product, Policy));
+        handler.Enqueue(HttpStatusCode.OK, Validation(Guid.NewGuid(), Product, Policy));
+
+        var ex = await Assert.ThrowsAsync<ResponseSignatureMissingException>(() => SigningClient(handler, require: true).ValidateByKeyAsync("K"));
+        Assert.Equal("RESPONSE_SIGNATURE_MISSING", ex.Code);
+
+        Assert.True((await SigningClient(handler, require: false).ValidateByKeyAsync("K")).Valid);
+    }
+
+    [Fact]
+    public async Task APartialSignature_IsInvalid_NotMissing()
+    {
+        var handler = new MockHttpMessageHandler();
+        handler.Enqueue(_ =>
+        {
+            var response = MockHttpMessageHandler.MakeResponse(HttpStatusCode.OK, Validation(Guid.NewGuid(), Product, Policy));
+            response.Headers.TryAddWithoutValidation("Signature", "sig1=:AAAA:");
+            return response;
+        });
+
+        await Assert.ThrowsAsync<ResponseSignatureInvalidException>(() => SigningClient(handler, require: false).ValidateByKeyAsync("K"));
+    }
+
+    [Fact]
+    public async Task EveryValidationRequest_SendsAFreshNonce_AndOtherCallsSendNone()
+    {
+        var handler = new MockHttpMessageHandler();
+        handler.Enqueue(HttpStatusCode.OK, Validation(Guid.NewGuid(), Product, Policy));
+        handler.Enqueue(HttpStatusCode.OK, Validation(Guid.NewGuid(), Product, Policy));
+        handler.Enqueue(HttpStatusCode.OK, Validation(Guid.NewGuid(), Product, Policy));
+        var client = SigningClient(handler, require: false);
+
+        await client.ValidateByKeyAsync("K");
+        await client.ValidateByKeyAsync("K");
+        await client.GetLicenseAsync(Guid.NewGuid());
+
+        var nonces = handler.Requests.Take(2)
+            .Select(r => r.Request.Headers.GetValues("Tamga-Accept-Signature").Single().Split("nonce=\"")[1].TrimEnd('"'))
+            .ToList();
+        Assert.All(nonces, n => Assert.Matches("^[A-Za-z0-9_-]{32}$", n));
+        Assert.NotEqual(nonces[0], nonces[1]);
+        Assert.False(handler.Requests[2].Request.Headers.Contains("Tamga-Accept-Signature"));
+    }
+
+    // ── A6: generate returns proof_v2 beside proof ───────────────────────────
+
+    [Fact]
+    public async Task GenerateOfflineProof_ExposesProofV2_WhenTheServerSendsIt_AndNullOtherwise()
+    {
+        var (client, handler) = MakeClient();
+        var machineId = Guid.NewGuid();
+        string Body(string extra) =>
+            "{\"data\":{\"type\":\"machines\",\"id\":\"" + machineId + "\",\"attributes\":{}},\"meta\":{\"proof\":\"v1x0.AAAA\"" + extra + "}}";
+        handler.Enqueue(HttpStatusCode.OK, Body(",\"proof_v2\":\"v2.payload.sig\""));
+        handler.Enqueue(HttpStatusCode.OK, Body(""));
+
+        var withV2 = await client.GenerateOfflineProofAsync(machineId);
+        var without = await client.GenerateOfflineProofAsync(machineId);
+
+        Assert.Equal("v2.payload.sig", withV2.ProofV2);
+        Assert.Equal("AAAA", withV2.RawSignatureBase64);
+        Assert.Null(without.ProofV2);
+        Assert.Throws<InvalidOperationException>(() => without.VerifyV2(
+            Tamga.Sdk.Checkout.SigningKeySet.Empty,
+            new ProofV2Expectations { AccountId = Guid.Empty, MachineId = machineId, Fingerprint = "f" },
+            ProofMaxAge.Unlimited));
+    }
+
+    [Fact]
+    public void ProofMaxAge_RejectsANegativeAge_AndUnlimitedIsExplicit()
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => ProofMaxAge.Of(TimeSpan.FromSeconds(-1)));
+        Assert.Null(ProofMaxAge.Unlimited.Value);
+    }
+}

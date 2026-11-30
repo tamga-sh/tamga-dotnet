@@ -619,7 +619,7 @@ public sealed record Policy
     /// <c>UNIQUE_PER_POLICY</c> or <c>UNIQUE_PER_ACCOUNT</c> the machine that already holds the
     /// fingerprint may belong to a DIFFERENT license, so "already activated, carry on" is not a
     /// safe reading of the 409 on those policies. See
-    /// <see cref="TamgaClient.ActivateMachineIdempotentAsync"/>.
+    /// <see cref="TamgaClient.ActivateMachineIdempotentAsync(CreateMachineRequest, bool, CancellationToken)"/>.
     /// </remarks>
     [JsonPropertyName("machine_uniqueness_strategy")]
     public string? MachineUniquenessStrategy { get; init; }

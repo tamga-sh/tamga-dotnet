@@ -50,6 +50,24 @@ public sealed class TamgaClientOptions
     /// <summary>Which of the 8 auth transports to use. <see langword="null"/> sends no credentials.</summary>
     public AuthTransport? Auth { get; init; }
 
+    /// <summary>
+    /// Pins this client to one product. When set, <c>scope.product</c> is merged into every
+    /// validation request (an explicit <c>Scope.Product</c> wins), and every validation answer is
+    /// asserted against it client-side: a reply whose license belongs to another product is turned
+    /// into <see cref="Models.ValidationCode.ProductScopeMismatch"/> whatever the server said — so
+    /// an older server that silently drops the scope cannot validate another product's key.
+    /// </summary>
+    public Guid? ProductId { get; init; }
+
+    /// <summary>
+    /// Signed validation responses (RFC 9421 subset, Ed25519). <see langword="null"/> disables it.
+    /// See <see cref="ResponseSigningOptions"/>.
+    /// </summary>
+    public ResponseSigningOptions? ResponseSigning { get; init; }
+
+    /// <summary>Test seam: replaces the CSPRNG nonce generator for <c>Tamga-Accept-Signature</c>.</summary>
+    internal Func<string>? NonceFactory { get; init; }
+
     /// <summary>TOTP 2FA code, sent as <c>Tamga-OTP</c> on every authenticated request when set.</summary>
     public string? Otp { get; init; }
 
@@ -92,19 +110,34 @@ public abstract record AuthTransport
     private AuthTransport() { }
 
     /// <summary><c>Authorization: Bearer &lt;token&gt;</c> — default/first-tried transport.</summary>
-    public sealed record Bearer(string Token) : AuthTransport;
+    public sealed record Bearer(string Token) : AuthTransport
+    {
+        protected override bool PrintMembers(StringBuilder builder) { builder.Append("Token = ***"); return true; }
+    }
 
     /// <summary><c>Authorization: Basic &lt;base64(email:password)&gt;</c>.</summary>
-    public sealed record BasicEmailPassword(string Email, string Password) : AuthTransport;
+    public sealed record BasicEmailPassword(string Email, string Password) : AuthTransport
+    {
+        protected override bool PrintMembers(StringBuilder builder) { builder.Append("Email = ").Append(Email).Append(", Password = ***"); return true; }
+    }
 
     /// <summary><c>Authorization: Basic &lt;base64(token:)&gt;</c> — token as username, empty password.</summary>
-    public sealed record BasicToken(string Token) : AuthTransport;
+    public sealed record BasicToken(string Token) : AuthTransport
+    {
+        protected override bool PrintMembers(StringBuilder builder) { builder.Append("Token = ***"); return true; }
+    }
 
     /// <summary><c>Authorization: Basic &lt;base64(license:&lt;key&gt;)&gt;</c>.</summary>
-    public sealed record BasicLicense(string LicenseKey) : AuthTransport;
+    public sealed record BasicLicense(string LicenseKey) : AuthTransport
+    {
+        protected override bool PrintMembers(StringBuilder builder) { builder.Append("LicenseKey = ***"); return true; }
+    }
 
     /// <summary><c>Authorization: License &lt;key&gt;</c> — primary transport for this embedded/client SDK.</summary>
-    public sealed record License(string Key) : AuthTransport;
+    public sealed record License(string Key) : AuthTransport
+    {
+        protected override bool PrintMembers(StringBuilder builder) { builder.Append("Key = ***"); return true; }
+    }
 
     /// <summary>
     /// <c>Cookie: Tamga-Session=&lt;uuid&gt;</c> + matching <c>Origin</c> header. Browser/portal-only; modeled for completeness, not the expected path for this SDK.
@@ -116,13 +149,25 @@ public abstract record AuthTransport
     /// header itself, which can conflict with or duplicate this one. Callers using this transport
     /// should construct their <see cref="HttpClient"/>'s handler with <c>UseCookies = false</c>.
     /// </remarks>
-    public sealed record Cookie(string SessionId, string Origin) : AuthTransport;
+    public sealed record Cookie(string SessionId, string Origin) : AuthTransport
+    {
+        protected override bool PrintMembers(StringBuilder builder) { builder.Append("SessionId = ***, Origin = ").Append(Origin); return true; }
+    }
 
     /// <summary><c>?token=&lt;token&gt;</c> query parameter fallback.</summary>
-    public sealed record QueryToken(string Token) : AuthTransport;
+    public sealed record QueryToken(string Token) : AuthTransport
+    {
+        protected override bool PrintMembers(StringBuilder builder) { builder.Append("Token = ***"); return true; }
+    }
 
     /// <summary><c>?auth=&lt;token&gt;</c> query parameter fallback.</summary>
-    public sealed record QueryAuth(string Token) : AuthTransport;
+    public sealed record QueryAuth(string Token) : AuthTransport
+    {
+        protected override bool PrintMembers(StringBuilder builder) { builder.Append("Token = ***"); return true; }
+    }
+
+    // Every nested record redacts its credential in ToString (PrintMembers), so a logged client
+    // configuration or auth object never carries it. Equality and deconstruction still see the value.
 
     // GOTCHA (Tamga API protocol specification §1): every issued token gets the `tok-` prefix
     // regardless of the documented tok-/prod-/env-/activ-/lic- intent. This SDK deliberately
@@ -553,9 +598,43 @@ public sealed class TamgaTransport
         // planned EE feature with no server-side read path (Tamga API protocol specification
         // gap #7).
 
-        return await SendWithRetryAsync(request, method, path, jsonBody, mediaType, cancellationToken)
+        string? signingNonce = null;
+        if (_options.ResponseSigning is not null && IsValidationRequest(method, path))
+        {
+            signingNonce = (_options.NonceFactory ?? ResponseSignatureVerifier.NewNonce)();
+            request.Headers.TryAddWithoutValidation(
+                ResponseSignatureVerifier.RequestHeader,
+                ResponseSignatureVerifier.RequestHeaderValue(signingNonce));
+        }
+
+        var response = await SendWithRetryAsync(request, method, path, jsonBody, mediaType, cancellationToken)
             .ConfigureAwait(false);
+
+        // Verified once, here, for every validation call — never per method, and never cached. An
+        // error status carries no verdict to forge, so only success answers are verified.
+        if (signingNonce is not null && response.IsSuccessStatusCode)
+        {
+            try
+            {
+                var body = await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
+                ResponseSignatureVerifier.Verify(_options.ResponseSigning!, method.Method, uri, signingNonce, response, body);
+            }
+            catch
+            {
+                response.Dispose();
+                throw;
+            }
+        }
+
+        return response;
     }
+
+    /// <summary>The three endpoints the server signs: validate-key, validate-by-id and quick-validate.</summary>
+    private static bool IsValidationRequest(HttpMethod method, string path) =>
+        (method == HttpMethod.Post && path == "/licenses/actions/validate-key")
+        || ((method == HttpMethod.Get || method == HttpMethod.Post)
+            && path.StartsWith("/licenses/", StringComparison.Ordinal)
+            && path.EndsWith("/actions/validate", StringComparison.Ordinal));
 
     /// <summary>
     /// How many times a rate-limited (<c>429</c>) request is retried before giving up.
@@ -675,7 +754,18 @@ public sealed class TamgaTransport
         for (var attempt = 0; ; attempt++)
         {
             var request = attempt == 0 ? prototype : CloneRequest(prototype, jsonBody, mediaType);
-            var response = await _httpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
+            HttpResponseMessage response;
+            try
+            {
+                response = await _httpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
+            }
+            catch (HttpRequestException ex) when (LeaksCredential(ex, request.RequestUri))
+            {
+                // Query-string auth puts the credential in the URL, and a handler or proxy layer may
+                // echo that URL into its message. A fresh exception with the query removed, and no
+                // inner chain that could still carry it, keeps it out of logs and crash reports.
+                throw new HttpRequestException(StripQuery(ex.Message, request.RequestUri), inner: null, ex.StatusCode);
+            }
 
             if (response.StatusCode != HttpStatusCode.TooManyRequests
                 || !retryable
@@ -688,6 +778,56 @@ public sealed class TamgaTransport
             response.Dispose();
             await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
         }
+    }
+
+    private bool LeaksCredential(Exception ex, Uri? requestUri)
+    {
+        var needles = Needles(requestUri);
+        for (Exception? e = ex; e is not null; e = e.InnerException)
+        {
+            if (needles.Any(n => e.Message.Contains(n, StringComparison.Ordinal)))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private string StripQuery(string message, Uri? requestUri)
+    {
+        foreach (var needle in Needles(requestUri))
+        {
+            message = message.Replace(needle, "***", StringComparison.Ordinal);
+        }
+
+        return message;
+    }
+
+    /// <summary>The query string of the request and every credential value that may be echoed on its own.</summary>
+    private List<string> Needles(Uri? requestUri)
+    {
+        var needles = new List<string>();
+        if (requestUri is { Query.Length: > 1 })
+        {
+            needles.Add(requestUri.Query);
+            needles.Add(requestUri.Query[1..]);
+        }
+
+        var secret = _options.Auth switch
+        {
+            AuthTransport.QueryToken q => q.Token,
+            AuthTransport.QueryAuth q => q.Token,
+            _ => null,
+        };
+        if (!string.IsNullOrEmpty(secret))
+        {
+            needles.Add(Uri.EscapeDataString(secret));
+            needles.Add(secret);
+        }
+
+        // Longest first, so replacing the whole query never leaves a fragment of it behind.
+        return needles.OrderByDescending(n => n.Length).ToList();
     }
 
     private static HttpRequestMessage CloneRequest(

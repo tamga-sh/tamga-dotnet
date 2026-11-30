@@ -111,26 +111,72 @@ public sealed partial class TamgaClient
     /// <exception cref="TamgaLimitExceededException">The server refused the create itself (path 1), or — as <see cref="MachineOverLimitException"/> — validation reported the overage and the machine was deleted again (path 2).</exception>
     /// <exception cref="MachineOverLimitException">Path 2 with <paramref name="deleteOnOverLimit"/> <see langword="true"/>: the machine was created, validation answered an over-limit code, and the machine was deleted. <see cref="MachineOverLimitException.Validation"/> and <see cref="MachineOverLimitException.DeletedMachineId"/> carry what the tuple used to.</exception>
     /// <exception cref="FingerprintTakenException">The fingerprint is already activated in the policy's uniqueness scope; the existing machine is untouched. <see cref="FingerprintTakenException.ExistingMachineId"/> names it when it is on this license.</exception>
+    public Task<(Machine Machine, ValidationResult Validation)> ActivateMachineAsync(
+        CreateMachineRequest request,
+        bool deleteOnOverLimit = true,
+        CancellationToken cancellationToken = default) =>
+        ActivateMachineAsync(request, scope: null, deleteOnOverLimit, cancellationToken);
+
+    /// <summary>
+    /// As <see cref="ActivateMachineAsync(CreateMachineRequest, bool, CancellationToken)"/>, validating
+    /// the license against <paramref name="scope"/> (merged with <see cref="TamgaClientOptions.ProductId"/>).
+    /// </summary>
+    /// <remarks>
+    /// <b>Fails closed.</b> Any verdict other than <see cref="ValidationCode.Valid"/> — not only the
+    /// five over-limit codes — deletes the machine this call just created and throws: a wrong-product
+    /// key, a suspended or expired license and every other refusal otherwise left a live seat behind
+    /// and an invalid verdict for the caller to forget to read. Over-limit verdicts throw
+    /// <see cref="MachineOverLimitException"/> as before; everything else throws
+    /// <see cref="ActivationRejectedException"/>. If the rollback <c>DELETE</c> itself fails, the
+    /// <see cref="ActivationRejectedException"/> carries that failure in
+    /// <see cref="ActivationRejectedException.RollbackException"/> — it is never swallowed. A network
+    /// failure during the validation call propagates unchanged and deletes nothing (the verdict is
+    /// unknown). <paramref name="deleteOnOverLimit"/> <see langword="false"/> is the explicit opt-out:
+    /// nothing is deleted or thrown and the caller must read <c>Validation</c>.
+    /// </remarks>
+    /// <exception cref="ActivationRejectedException">The verdict was not valid; the machine was deleted, or <see cref="ActivationRejectedException.RollbackException"/> says why not.</exception>
     public async Task<(Machine Machine, ValidationResult Validation)> ActivateMachineAsync(
         CreateMachineRequest request,
+        Scope? scope,
         bool deleteOnOverLimit = true,
         CancellationToken cancellationToken = default)
     {
         // A create-time limit rejection propagates as-is: no machine row was written, so running
         // the validate/delete rollback below would delete nothing and only obscure the cause.
         var machine = await CreateMachineAsync(request, cancellationToken).ConfigureAwait(false);
-        var validation = await ValidateByIdAsync(request.LicenseId, cancellationToken: cancellationToken).ConfigureAwait(false);
+        var validation = await ValidateByIdAsync(request.LicenseId, scope, cancellationToken: cancellationToken).ConfigureAwait(false);
 
-        if (deleteOnOverLimit && IsOverLimitCode(validation.Code))
+        if (deleteOnOverLimit && !IsAccepted(validation))
         {
             // The row exists and counts against the license until it is removed. Once it is
             // removed, handing it back as a success value is the trap this throw closes: a
             // caller that read `validation.Valid` late, or not at all, heartbeated a 404.
-            await DeleteMachineAsync(machine.Id, cancellationToken).ConfigureAwait(false);
-            throw new MachineOverLimitException(validation, machine.Id);
+            await RollBackAsync(machine.Id, validation, cancellationToken).ConfigureAwait(false);
         }
 
         return (machine, validation);
+    }
+
+    private static bool IsAccepted(ValidationResult validation) => validation.Valid && validation.Code == ValidationCode.Valid;
+
+    /// <summary>Deletes the machine this activation created and throws the verdict; never swallows a failed delete.</summary>
+    private async Task RollBackAsync(Guid machineId, ValidationResult validation, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await DeleteMachineAsync(machineId, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception rollbackFailure) when (rollbackFailure is not OperationCanceledException)
+        {
+            throw new ActivationRejectedException(validation.Code, validation.Detail, machineId, rollbackFailure);
+        }
+
+        if (IsOverLimitCode(validation.Code))
+        {
+            throw new MachineOverLimitException(validation, machineId);
+        }
+
+        throw new ActivationRejectedException(validation.Code, validation.Detail, machineId, rollbackException: null);
     }
 
     private static bool IsOverLimitCode(ValidationCode code) => code is
@@ -461,7 +507,7 @@ public sealed partial class TamgaClient
     /// <remarks>
     /// <para>
     /// The server reports a re-activation of the same fingerprint as a conflict on purpose, and
-    /// <see cref="CreateMachineAsync"/> and <see cref="ActivateMachineAsync"/> both surface that
+    /// <see cref="CreateMachineAsync"/> and <see cref="ActivateMachineAsync(CreateMachineRequest, bool, CancellationToken)"/> both surface that
     /// raw. For an application whose activation step can run twice — a reinstall, a crash before
     /// the machine id was persisted, a user clicking "activate" again — that leaves no way forward
     /// except catching the exception and guessing. This method is the way forward: it finds the
@@ -515,15 +561,30 @@ public sealed partial class TamgaClient
     /// An over-limit verdict on a machine this call created is rolled back when
     /// <paramref name="deleteOnOverLimit"/> is <see langword="true"/> and reported as
     /// <see cref="MachineActivation.RolledBack"/> — this method does <b>not</b> throw
-    /// <see cref="MachineOverLimitException"/> the way <see cref="ActivateMachineAsync"/> does,
+    /// <see cref="MachineOverLimitException"/> the way <see cref="ActivateMachineAsync(CreateMachineRequest, bool, CancellationToken)"/> does,
     /// because its result type has room to say so; the returned <see cref="MachineActivation.Machine"/>
     /// is then a documented tombstone.
     /// </para>
     /// </remarks>
     /// <exception cref="FingerprintTakenException">The create conflicted and no machine on <see cref="CreateMachineRequest.LicenseId"/> holds that exact fingerprint — so the conflict came from another license, and adopting its machine would be a seat-sharing bug rather than a re-activation. The server's original error is preserved.</exception>
     /// <exception cref="TamgaLimitExceededException">The server refused the create itself.</exception>
+    public Task<MachineActivation> ActivateMachineIdempotentAsync(
+        CreateMachineRequest request,
+        bool deleteOnOverLimit = true,
+        CancellationToken cancellationToken = default) =>
+        ActivateMachineIdempotentAsync(request, scope: null, deleteOnOverLimit, cancellationToken);
+
+    /// <summary>
+    /// As <see cref="ActivateMachineIdempotentAsync(CreateMachineRequest, bool, CancellationToken)"/>,
+    /// validating against <paramref name="scope"/> (merged with <see cref="TamgaClientOptions.ProductId"/>).
+    /// A machine this call created is rolled back on ANY verdict other than valid — over-limit
+    /// verdicts as before (<see cref="MachineActivation.RolledBack"/>), every other refusal by
+    /// throwing <see cref="ActivationRejectedException"/>. A machine it merely adopted is never deleted.
+    /// </summary>
+    /// <exception cref="ActivationRejectedException">A created machine was rejected; <see cref="ActivationRejectedException.RollbackException"/> is set when the delete failed too.</exception>
     public async Task<MachineActivation> ActivateMachineIdempotentAsync(
         CreateMachineRequest request,
+        Scope? scope,
         bool deleteOnOverLimit = true,
         CancellationToken cancellationToken = default)
     {
@@ -551,12 +612,25 @@ public sealed partial class TamgaClient
             alreadyActivated = true;
         }
 
-        var validation = await ValidateByIdAsync(request.LicenseId, cancellationToken: cancellationToken).ConfigureAwait(false);
+        var validation = await ValidateByIdAsync(request.LicenseId, scope, cancellationToken: cancellationToken).ConfigureAwait(false);
 
         var rolledBack = false;
-        if (deleteOnOverLimit && !alreadyActivated && IsOverLimitCode(validation.Code))
+        if (deleteOnOverLimit && !alreadyActivated && !IsAccepted(validation))
         {
-            await DeleteMachineAsync(machine.Id, cancellationToken).ConfigureAwait(false);
+            if (!IsOverLimitCode(validation.Code))
+            {
+                await RollBackAsync(machine.Id, validation, cancellationToken).ConfigureAwait(false);
+            }
+
+            try
+            {
+                await DeleteMachineAsync(machine.Id, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception rollbackFailure) when (rollbackFailure is not OperationCanceledException)
+            {
+                throw new ActivationRejectedException(validation.Code, validation.Detail, machine.Id, rollbackFailure);
+            }
+
             rolledBack = true;
         }
 

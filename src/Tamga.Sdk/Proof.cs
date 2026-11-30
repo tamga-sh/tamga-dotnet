@@ -33,6 +33,13 @@ public sealed record GenerateOfflineProofRequest
 /// <c>POST /machines/{id}/actions/generate-offline-proof</c>.
 /// </summary>
 /// <remarks>
+/// <para>
+/// <b>The v1x0 proof is deprecated.</b> It is permanent (no timestamp), bound to no license or
+/// product, and signed with a different key family than every other offline artifact. Prefer
+/// <see cref="ProofV2"/> (<see cref="VerifyV2"/>), which carries <c>iat</c>, the license state
+/// and the product and is verified against the same Ed25519 key set as <c>.lic</c> files. This
+/// verify stays available for proofs issued before v2 existed.
+/// </para>
 /// Proof signing is ALWAYS RSA-2048 PKCS#1 v1.5 / SHA-256, regardless of the license's
 /// <see cref="LicenseScheme"/> — this type never dispatches by scheme, unlike
 /// <see cref="Checkout.MachineFile"/> (§F).
@@ -63,10 +70,29 @@ public sealed class MachineProof
     /// <summary>The base64-encoded RSA signature, with the version prefix already stripped.</summary>
     public string RawSignatureBase64 { get; }
 
-    private MachineProof(string rawSignatureBase64)
+    private MachineProof(string rawSignatureBase64, string? proofV2 = null)
     {
         RawSignatureBase64 = rawSignatureBase64;
+        ProofV2 = proofV2;
     }
+
+    /// <summary>
+    /// The <c>meta.proof_v2</c> string the server returned next to <c>meta.proof</c>, or
+    /// <see langword="null"/> from a server that predates it. Verify it with <see cref="VerifyV2"/>.
+    /// </summary>
+    public string? ProofV2 { get; }
+
+    internal MachineProof WithProofV2(string? proofV2) => new(RawSignatureBase64, proofV2);
+
+    /// <summary>
+    /// Verifies <see cref="ProofV2"/> against an embedded <see cref="Checkout.SigningKeySet"/> and the
+    /// caller's expectations. See <see cref="ProofV2Verifier.Verify"/> for the steps and errors.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">This proof carries no <c>proof_v2</c> (an older server).</exception>
+    public VerifiedProofV2 VerifyV2(Checkout.SigningKeySet keySet, ProofV2Expectations expected, ProofMaxAge maxAge, TimeProvider? clock = null) =>
+        ProofV2Verifier.Verify(
+            ProofV2 ?? throw new InvalidOperationException("This proof carries no proof_v2; the server predates it."),
+            keySet, expected, maxAge, clock);
 
     /// <summary>Parses a <c>meta.proof</c> string, splitting the <c>"v1x0."</c> version prefix from the base64 signature.</summary>
     /// <exception cref="UnsupportedAlgorithmException">The string is missing the expected version prefix, or an unrecognized one is present.</exception>
