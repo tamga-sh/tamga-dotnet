@@ -33,7 +33,7 @@ public class SigningKeyRotationTests
     }
 
     /// <summary>The server-issued machine-file fixtures were all issued at this instant.</summary>
-    private const long FixtureIssuedAt = 1787279069;
+    private const long FixtureIssuedAt = 1796083200;
 
     private sealed record Signer(string PublicKeyB64, byte[] PublicKey, Key PrivateKey) : IDisposable
     {
@@ -596,18 +596,12 @@ public class SigningKeyRotationTests
             // Built the way a caller pins a key: from the published key string alone.
             var keySet = SigningKeySet.FromPublicKeys(publicKeyB64);
 
-            // LEGACY, NO IDS: this server-minted file predates the signed license_id/policy_id, so it goes
-            // through the internal crypto-stage seam. TODO: server-regenerated fixture.
             var verified = file.VerifyWithKeySet(
                 LicenseScheme.Ed25519Sign,
                 keySet,
                 fixture["license_key"]?.GetValue<string>() ?? string.Empty,
                 fixture["fingerprint"]!.GetValue<string>(),
-                new MachineVerifyOptions
-                {
-                    TimeProvider = new FixedTime(FixtureIssuedAt),
-                    AllowLegacyFilesWithoutIds = true,
-                });
+                new MachineVerifyOptions { TimeProvider = new FixedTime(FixtureIssuedAt) });
             var (machine, claims, key) = (verified.Machine, verified.Claims, verified.Key!);
 
             Assert.Equal(fixture["kid"]!.GetValue<string>(), claims.KeyId);

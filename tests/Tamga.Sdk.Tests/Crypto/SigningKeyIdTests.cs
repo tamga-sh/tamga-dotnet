@@ -121,30 +121,57 @@ public class SigningKeyIdTests
     }
 
     /// <summary>
-    /// Second, independent cross-check: every server-issued machine-file fixture's <c>kid</c>
-    /// reproduces from its own published public key under this rule, and none reproduces from the
-    /// decoded bytes — across all four signing schemes.
+    /// Second, independent cross-check against the server's own fixtures. The server computes the
+    /// <c>kid</c> as <c>key_id(&lt;account Ed25519 public key&gt;)</c> for EVERY scheme, so only the
+    /// Ed25519 fixtures can reproduce theirs from the key the manifest publishes; for the other
+    /// schemes the kid names a key the manifest does not carry (and, per
+    /// <c>MachineFile.VerifyWithKeySet</c>, can never verify the file). Those fixtures pin only
+    /// the shape and the per-scheme-group consistency.
     /// </summary>
     [Fact]
-    public void KeyId_ReproducesEveryServerIssuedMachineFileFixtureKid()
+    public void KeyId_ReproducesTheServerIssuedEd25519FixtureKids_AndPinsTheShapeOfTheRest()
     {
         var manifest = LoadMachineFileManifest();
         Assert.NotEmpty(manifest);
 
+        var ed25519 = 0;
+        var kidsByScheme = new Dictionary<string, HashSet<string>>();
         foreach (var (name, fixture) in manifest)
         {
             var publicKey = fixture["public_key_b64"]!.GetValue<string>();
             var kid = fixture["kid"]!.GetValue<string>();
+            var scheme = fixture["scheme"]!.GetValue<string>();
 
-            Assert.Equal(kid, Ed25519.KeyId(publicKey));
+            Assert.Matches("^[0-9a-f]{16}$", kid);
+            if (!kidsByScheme.TryGetValue(scheme, out var kids))
+            {
+                kidsByScheme[scheme] = kids = new HashSet<string>();
+            }
 
-            var decodedFirst = Convert.ToHexString(
-                    SHA256.HashData(Convert.FromBase64String(publicKey)), 0, Ed25519.KeyIdByteLength)
-                .ToLowerInvariant();
-            Assert.False(
-                string.Equals(kid, decodedFirst, StringComparison.Ordinal),
-                $"{name}: the decode-first rule must NOT reproduce a server-issued kid.");
+            kids.Add(kid);
+
+            if (scheme == "Ed25519Sign")
+            {
+                ed25519++;
+                Assert.Equal(kid, Ed25519.KeyId(publicKey));
+
+                var decodedFirst = Convert.ToHexString(
+                        SHA256.HashData(Convert.FromBase64String(publicKey)), 0, Ed25519.KeyIdByteLength)
+                    .ToLowerInvariant();
+                Assert.False(
+                    string.Equals(kid, decodedFirst, StringComparison.Ordinal),
+                    $"{name}: the decode-first rule must NOT reproduce a server-issued kid.");
+            }
+            else
+            {
+                // The kid names the account's Ed25519 key, not this scheme's own key.
+                Assert.NotEqual(kid, Ed25519.KeyId(publicKey));
+            }
         }
+
+        Assert.True(ed25519 > 0, "no Ed25519 fixture to reproduce a kid from.");
+        Assert.All(kidsByScheme.Values, kids => Assert.Single(kids));
+        Assert.Equal(4, kidsByScheme.Count);
     }
 
     [Fact]
