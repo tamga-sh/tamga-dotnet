@@ -57,17 +57,22 @@ jobs:
       - name: Build
         run: dotnet build Tamga.sln -c Release --no-restore
 
-      - name: Test with coverage gate
-        # coverlet.msbuild's inline threshold fails the build the moment
-        # coverage drops below 80% line coverage — no separate coverage-
-        # check tool or follow-up job needed. This is coverlet.msbuild
-        # (the /p:CollectCoverage=true MSBuild property), NOT the VSTest
-        # "XPlat Code Coverage" data collector — the two are different
-        # mechanisms with different default output locations; do not add
-        # --collect:"XPlat Code Coverage" back without also updating the
-        # codecov step's path, or codecov silently finds nothing again.
+      # Both target frameworks are tested, but coverage is collected on net8.0 ONLY. Collecting it
+      # on both with coverlet.msbuild is flaky: one leg intermittently reports 0% line coverage
+      # while every test is green (seen once on windows-latest, failing the 80% gate; reproduced
+      # locally in about every other back-to-back pair of covered legs). Library and test code are
+      # identical across TFMs (only the NSec version differs), so one covered leg gates the same
+      # lines; the other leg still has to pass every test.
+      # This is coverlet.msbuild (/p:CollectCoverage=true), NOT the VSTest "XPlat Code Coverage"
+      # collector — do not add that back without updating the codecov path below.
+      - name: Test net10.0
+        run: dotnet test Tamga.sln -c Release --no-build -f net10.0
+
+      - name: Test net8.0 with coverage gate
+        # coverlet.msbuild's inline threshold fails the build the moment coverage drops below 80%
+        # line coverage — no separate coverage-check tool or follow-up job needed.
         run: >
-          dotnet test Tamga.sln -c Release --no-build
+          dotnet test Tamga.sln -c Release --no-build -f net8.0
           /p:CollectCoverage=true
           /p:CoverletOutputFormat=cobertura
           /p:Threshold=80
@@ -81,8 +86,8 @@ jobs:
           # coverlet.msbuild writes next to the test project by default —
           # there is no ./coverage/ directory to point at (a previous
           # `directory: ./coverage` here silently found 0 files). With two
-          # target frameworks it writes one file per TFM (coverage.<tfm>.cobertura.xml).
-          files: ./tests/Tamga.Sdk.Tests/coverage.net8.0.cobertura.xml,./tests/Tamga.Sdk.Tests/coverage.net10.0.cobertura.xml
+          # target frameworks the file carries the TFM (coverage.net8.0.cobertura.xml).
+          files: ./tests/Tamga.Sdk.Tests/coverage.net8.0.cobertura.xml
           token: ${{ secrets.CODECOV_TOKEN }}
           # Required when CODECOV_TOKEN is the org's shared Global Upload
           # Token (one token for every Tamga SDK repo) rather than a
