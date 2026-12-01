@@ -81,6 +81,25 @@ public class MachineFileFixtureTests
     /// <summary>The clock-skew tolerance the SDK allows on <c>exp</c>, mirrored here to pin the boundary.</summary>
     private const long SkewToleranceSeconds = 60;
 
+    private sealed class FixedClock(long unix) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => DateTimeOffset.FromUnixTimeSeconds(unix);
+    }
+
+    /// <summary>
+    /// LEGACY, NO IDS: these 12 server-minted files predate the signed <c>license_id</c>/<c>policy_id</c>
+    /// (tamga-api 2026-09-06), which every verified .machine now requires. They are kept ONLY for the
+    /// crypto stages (signature, decryption, expiry) through the internal, non-exported
+    /// <c>AllowLegacyFilesWithoutIds</c> seam. Fully formed files that mirror the real attribute set
+    /// are built by <see cref="Support.OfflineFileBuilder"/>.
+    /// TODO: replace with server-regenerated fixtures when the API team supplies them, and drop the seam.
+    /// </summary>
+    private static MachineVerifyOptions Legacy(long now) => new()
+    {
+        TimeProvider = new FixedClock(now),
+        AllowLegacyFilesWithoutIds = true,
+    };
+
     private static readonly IReadOnlyDictionary<string, MachineFileFixture> Manifest = LoadManifest();
 
     // ── Manifest-driven case sources ──────────────────────────────────────────
@@ -122,13 +141,13 @@ public class MachineFileFixtureTests
             // The server issued this one already expired, so the pipeline must refuse it — as
             // expired, carrying the verified claims, not as forged.
             claims = Assert.Throws<LicenseFileExpiredException>(() => file.VerifyWithClaims(
-                scheme, publicKey, fixture.LicenseKey ?? string.Empty, fixture.Fingerprint, ClockAtIssue)).Claims!;
+                scheme, publicKey, fixture.LicenseKey ?? string.Empty, fixture.Fingerprint, Legacy(ClockAtIssue))).Claims!;
         }
         else
         {
             Machine machine;
             (machine, claims) = file.VerifyWithClaims(
-                scheme, publicKey, fixture.LicenseKey ?? string.Empty, fixture.Fingerprint, ClockAtIssue);
+                scheme, publicKey, fixture.LicenseKey ?? string.Empty, fixture.Fingerprint, Legacy(ClockAtIssue));
             Assert.Equal(fixture.Fingerprint, machine.Fingerprint);
             Assert.NotEqual(Guid.Empty, machine.Id);
         }
@@ -138,6 +157,26 @@ public class MachineFileFixtureTests
         Assert.Equal(fixture.Kid, claims.KeyId);
         Assert.True(claims.IssuedAt > 0, $"{name}: 'iat' claim missing or zero.");
         Assert.NotEmpty(claims.Id);
+    }
+
+    /// <summary>
+    /// The shipped path refuses these server-minted files: they predate the signed license_id and
+    /// policy_id (tamga-api 2026-09-06), so a cached file from before then must be checked out again.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(LiveFixtures))]
+    public void LegacyFixtureWithoutSignedIds_IsRefusedByTheShippedPath(string name)
+    {
+        var fixture = Manifest[name];
+        var file = MachineFile.Parse(ReadFixture(fixture.File));
+
+        var ex = Assert.Throws<OfflineFileFormatException>(() => file.VerifyAndDecrypt(
+            ParseScheme(fixture.Scheme),
+            Convert.FromBase64String(fixture.PublicKeyB64),
+            fixture.LicenseKey ?? string.Empty,
+            fixture.Fingerprint,
+            ClockAtIssue));
+        Assert.Contains("license_id", ex.Message);
     }
 
     // ── M3: exp is enforced, and it is enforced off the SIGNED claim ──────────
@@ -162,8 +201,7 @@ public class MachineFileFixtureTests
             scheme,
             publicKey,
             fixture.LicenseKey ?? string.Empty,
-            fixture.Fingerprint,
-            claims.IssuedAt));
+            fixture.Fingerprint, Legacy(claims.IssuedAt)));
 
         Assert.Equal(claims.ExpiresAt, expired.ExpiresAt);
     }
@@ -183,8 +221,7 @@ public class MachineFileFixtureTests
             scheme,
             publicKey,
             fixture.LicenseKey ?? string.Empty,
-            fixture.Fingerprint,
-            claims.IssuedAt);
+            fixture.Fingerprint, Legacy(claims.IssuedAt));
 
         Assert.Equal(fixture.Fingerprint, machine.Fingerprint);
     }
@@ -211,7 +248,7 @@ public class MachineFileFixtureTests
         }
 
         Machine Verify(long now) => file.VerifyAndDecrypt(
-            scheme, publicKey, fixture.LicenseKey ?? string.Empty, fixture.Fingerprint, now);
+            scheme, publicKey, fixture.LicenseKey ?? string.Empty, fixture.Fingerprint, Legacy(now));
 
         Verify(exp);
         Verify(exp + SkewToleranceSeconds);
@@ -353,7 +390,7 @@ public class MachineFileFixtureTests
         var publicKey = Convert.FromBase64String(fixture.PublicKeyB64);
 
         var ex = Assert.Throws<LicenseKeyMismatchException>(() => file.VerifyAndDecrypt(
-            scheme, publicKey, fixture.LicenseKey ?? string.Empty, fixture.Fingerprint + "-wrong", ClockAtIssue));
+            scheme, publicKey, fixture.LicenseKey ?? string.Empty, fixture.Fingerprint + "-wrong", Legacy(ClockAtIssue)));
         Assert.IsAssignableFrom<SignatureVerificationException>(ex);
     }
 
@@ -367,7 +404,7 @@ public class MachineFileFixtureTests
         var publicKey = Convert.FromBase64String(fixture.PublicKeyB64);
 
         var ex = Assert.Throws<LicenseKeyMismatchException>(() => file.VerifyAndDecrypt(
-            scheme, publicKey, (fixture.LicenseKey ?? string.Empty) + "-wrong", fixture.Fingerprint, ClockAtIssue));
+            scheme, publicKey, (fixture.LicenseKey ?? string.Empty) + "-wrong", fixture.Fingerprint, Legacy(ClockAtIssue)));
         Assert.IsAssignableFrom<SignatureVerificationException>(ex);
     }
 
@@ -432,8 +469,7 @@ public class MachineFileFixtureTests
         ParseScheme(fixture.Scheme),
         Convert.FromBase64String(fixture.PublicKeyB64),
         fixture.LicenseKey ?? string.Empty,
-        fixture.Fingerprint,
-        ClockAtIssue);
+        fixture.Fingerprint, Legacy(ClockAtIssue));
 
     private static LicenseFileClaims ClaimsOf(MachineFile file, MachineFileFixture fixture)
     {
@@ -443,8 +479,7 @@ public class MachineFileFixtureTests
                 ParseScheme(fixture.Scheme),
                 Convert.FromBase64String(fixture.PublicKeyB64),
                 fixture.LicenseKey ?? string.Empty,
-                fixture.Fingerprint,
-                ClockAtIssue).Claims;
+                fixture.Fingerprint, Legacy(ClockAtIssue)).Claims;
         }
         catch (LicenseFileExpiredException ex) when (fixture.Expired)
         {

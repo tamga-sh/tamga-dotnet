@@ -87,7 +87,10 @@ jobs:
         uses: actions/setup-dotnet@v6
         timeout-minutes: 10
         with:
-          dotnet-version: 8.0.x
+          # The package multi-targets net8.0 and net10.0: both SDKs, newest builds.
+          dotnet-version: |
+            8.0.x
+            10.0.x
 
       - name: Restore
         run: dotnet restore Tamga.sln

@@ -27,6 +27,11 @@ public class SigningKeyRotationTests
     /// </summary>
     private const long ClockAtIssue = 1767225600;
 
+    private sealed class FixedTime(long unix) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => DateTimeOffset.FromUnixTimeSeconds(unix);
+    }
+
     /// <summary>The server-issued machine-file fixtures were all issued at this instant.</summary>
     private const long FixtureIssuedAt = 1787279069;
 
@@ -85,7 +90,12 @@ public class SigningKeyRotationTests
             {
                 ["type"] = "machines",
                 ["id"] = machineId.ToString(),
-                ["attributes"] = new JsonObject { ["fingerprint"] = fingerprint },
+                ["attributes"] = new JsonObject
+                {
+                    ["license_id"] = "01936f3e-0000-7000-8000-00000000b001",
+                    ["policy_id"] = "01936f3e-0000-7000-8000-00000000c001",
+                    ["fingerprint"] = fingerprint,
+                },
             },
             ["meta"] = meta,
         }.ToJsonString();
@@ -586,12 +596,19 @@ public class SigningKeyRotationTests
             // Built the way a caller pins a key: from the published key string alone.
             var keySet = SigningKeySet.FromPublicKeys(publicKeyB64);
 
-            var (machine, claims, key) = file.VerifyWithKeySet(
+            // LEGACY, NO IDS: this server-minted file predates the signed license_id/policy_id, so it goes
+            // through the internal crypto-stage seam. TODO: server-regenerated fixture.
+            var verified = file.VerifyWithKeySet(
                 LicenseScheme.Ed25519Sign,
                 keySet,
                 fixture["license_key"]?.GetValue<string>() ?? string.Empty,
                 fixture["fingerprint"]!.GetValue<string>(),
-                FixtureIssuedAt);
+                new MachineVerifyOptions
+                {
+                    TimeProvider = new FixedTime(FixtureIssuedAt),
+                    AllowLegacyFilesWithoutIds = true,
+                });
+            var (machine, claims, key) = (verified.Machine, verified.Claims, verified.Key!);
 
             Assert.Equal(fixture["kid"]!.GetValue<string>(), claims.KeyId);
             Assert.Equal(claims.KeyId, key.KeyId);
