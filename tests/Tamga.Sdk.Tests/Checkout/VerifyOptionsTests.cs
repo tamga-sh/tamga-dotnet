@@ -338,6 +338,25 @@ public class VerifyOptionsTests
         Assert.Throws<OfflineFileFormatException>(() => MachineFile.Parse(pem).VerifyAndDecrypt(scheme, b.KeySet, key, fp));
     }
 
+    [Fact]
+    public void ALegacyFileWithoutIds_StillFailsAnExpectation_NotWithANullReference()
+    {
+        // The internal legacy seam lets a file without ids through the SHAPE stage; an expectation
+        // about the missing id must then fail with the typed mismatch, never an NRE.
+        using var b = new OfflineFileBuilder();
+        var pem = b.MachinePem(b.MachinePayload(a => { a.Remove("license_id"); a.Remove("policy_id"); }), encrypted: true);
+        var legacy = new MachineVerifyOptions { TimeProvider = new FixedClock(Now), AllowLegacyFilesWithoutIds = true };
+
+        Assert.Throws<PolicyMismatchException>(() => MachineFile.Parse(pem).VerifyWithKeySet(
+            LicenseScheme.Ed25519Sign, b.KeySet, OfflineFileBuilder.LicenseKey, OfflineFileBuilder.Fingerprint,
+            legacy with { ExpectedPolicyIds = [OfflineFileBuilder.PolicyId] }));
+        Assert.Throws<LicenseMismatchException>(() => MachineFile.Parse(pem).VerifyWithKeySet(
+            LicenseScheme.Ed25519Sign, b.KeySet, OfflineFileBuilder.LicenseKey, OfflineFileBuilder.Fingerprint,
+            legacy with { ExpectedLicenseId = OfflineFileBuilder.LicenseId }));
+        Assert.Null(MachineFile.Parse(pem).VerifyWithKeySet(
+            LicenseScheme.Ed25519Sign, b.KeySet, OfflineFileBuilder.LicenseKey, OfflineFileBuilder.Fingerprint, legacy).Machine.LicenseId);
+    }
+
     [Theory]
     [MemberData(nameof(MissingMachineIds))]
     public void AMachineFileWithoutASignedId_IsMalformed_InThePairHelper(string missing)
