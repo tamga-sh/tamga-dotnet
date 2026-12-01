@@ -72,14 +72,6 @@ public sealed record MachineVerifyOptions
     /// <summary>The clock for every time check. Defaults to the system clock.</summary>
     public TimeProvider? TimeProvider { get; init; }
 
-    /// <summary>
-    /// TEST SEAM, not exported: lets the crypto-stage tests (signature, decryption, expiry) run on the
-    /// repository's server-minted <c>.machine</c> fixtures, which predate the signed
-    /// <c>license_id</c>/<c>policy_id</c> (tamga-api 2026-09-06). No shipped code path sets it.
-    /// TODO: drop it when the API team supplies regenerated fixtures.
-    /// </summary>
-    internal bool AllowLegacyFilesWithoutIds { get; init; }
-
     internal long NowUnixSeconds() => (TimeProvider ?? TimeProvider.System).GetUtcNow().ToUnixTimeSeconds();
 }
 
