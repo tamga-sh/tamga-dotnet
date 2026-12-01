@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.3.1](https://github.com/tamga-sh/tamga-dotnet/compare/v2.3.0...v2.3.1) (2026-12-01)
+
+
+### Bug Fixes
+
+* **transport:** ask for the identity encoding on signed validation requests ([#58](https://github.com/tamga-sh/tamga-dotnet/issues/58)) ([27c7b29](https://github.com/tamga-sh/tamga-dotnet/commit/27c7b2985027123fc8a1996816597b45b445381b))
+
 ## [2.3.0](https://github.com/tamga-sh/tamga-dotnet/compare/v2.2.0...v2.3.0) (2026-12-01)
 
 
