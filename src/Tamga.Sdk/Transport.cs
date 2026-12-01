@@ -608,6 +608,12 @@ public sealed class TamgaTransport
             request.Headers.TryAddWithoutValidation(
                 ResponseSignatureVerifier.RequestHeader,
                 ResponseSignatureVerifier.RequestHeaderValue(signingNonce));
+
+            // A signed answer carries no content-coding: its digest is over exactly the bytes the
+            // server wrote. Ask intermediaries not to encode it. (A handler configured with
+            // AutomaticDecompression appends its own encodings regardless and decompresses back to
+            // those same bytes; a body that still arrives content-encoded fails the digest check.)
+            request.Headers.TryAddWithoutValidation("Accept-Encoding", "identity");
         }
 
         var response = await SendWithRetryAsync(request, method, path, requestBytes, mediaType, cancellationToken)
