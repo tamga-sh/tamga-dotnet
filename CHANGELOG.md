@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.3.0](https://github.com/tamga-sh/tamga-dotnet/compare/v2.2.0...v2.3.0) (2026-12-01)
+
+
+### Features
+
+* target net10.0 alongside net8.0 and require signed ids on every verified .machine ([#55](https://github.com/tamga-sh/tamga-dotnet/issues/55)) ([9d7d0be](https://github.com/tamga-sh/tamga-dotnet/commit/9d7d0bebb135707662b66b4c4aaef78ddd60b851))
+
 ## [2.2.0](https://github.com/tamga-sh/tamga-dotnet/compare/v2.1.3...v2.2.0) (2026-11-30)
 
 
