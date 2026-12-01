@@ -593,13 +593,9 @@ public sealed class MachineFile
 
         // Payload shape: the server signs license_id and policy_id into every machine file it has
         // issued since 2026-09-06 (tamga-api MachineResource). A file without them is malformed, never
-        // a pass — older cached files must be checked out again. The seam below exists only so the
-        // repository's pre-2026-09-06 server-minted fixtures can still exercise the crypto stages.
-        if (!options.AllowLegacyFilesWithoutIds)
-        {
-            RequireSignedId(machine.LicenseId, "license_id");
-            RequireSignedId(machine.PolicyId, "policy_id");
-        }
+        // a pass — an older cached file must be checked out again.
+        RequireSignedId(machine.LicenseId, "license_id");
+        RequireSignedId(machine.PolicyId, "policy_id");
 
         // An encrypted file already proved the fingerprint by opening: the AES key is derived from
         // it. A plain one never touched it, so without this a plain .machine copies to any number
@@ -638,7 +634,7 @@ public sealed class MachineFile
 
         if (options.ExpectedPolicyIds is { } policies)
         {
-            if (machine.PolicyId is not { } policyId || !policies.Contains(policyId))
+            if (!policies.Contains(machine.PolicyId!.Value))
             {
                 throw new PolicyMismatchException(machine.PolicyId, $"The machine file's policy {machine.PolicyId} is not one of the accepted policies.");
             }
