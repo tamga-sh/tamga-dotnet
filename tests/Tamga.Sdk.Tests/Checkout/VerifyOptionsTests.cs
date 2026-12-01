@@ -306,14 +306,63 @@ public class VerifyOptionsTests
             OfflineFileBuilder.LicenseKey, OfflineFileBuilder.Fingerprint, MachineAt(Now, o => o with { ExpectedPolicyIds = [Guid.NewGuid()] })));
     }
 
-    [Fact]
-    public void AMachineFileWithoutTheSignedIds_IsMalformed_WhenAnExpectationNeedsThem()
+    public static TheoryData<string> MissingMachineIds() => new() { "license_id", "policy_id" };
+
+    /// <summary>
+    /// Every verified .machine must carry the ids the server signs (license_id, policy_id since
+    /// tamga-api 2026-09-06): absent is a format error at EVERY entry point, never a pass.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(MissingMachineIds))]
+    public void AMachineFileWithoutASignedId_IsMalformed_OnEveryEntryPoint(string missing)
     {
         using var b = new OfflineFileBuilder();
-        var file = MachineFile.Parse(b.MachinePem(b.MachinePayload(a => { a.Remove("license_id"); a.Remove("policy_id"); }), true));
+        var pem = b.MachinePem(b.MachinePayload(a => a.Remove(missing)), encrypted: true);
+        var scheme = LicenseScheme.Ed25519Sign;
+        var key = OfflineFileBuilder.LicenseKey;
+        var fp = OfflineFileBuilder.Fingerprint;
 
-        Assert.Throws<OfflineFileFormatException>(() => file.VerifyWithKeySet(LicenseScheme.Ed25519Sign, b.KeySet,
-            OfflineFileBuilder.LicenseKey, OfflineFileBuilder.Fingerprint, MachineAt(Now, o => o with { ExpectedLicenseId = OfflineFileBuilder.LicenseId })));
+        // New options-taking overloads, single key and key set.
+        Assert.Throws<OfflineFileFormatException>(() => MachineFile.Parse(pem).VerifyWithClaims(scheme, b.PublicKey, key, fp, MachineAt(Now)));
+        Assert.Throws<OfflineFileFormatException>(() => MachineFile.Parse(pem).VerifyAndDecrypt(scheme, b.PublicKey, key, fp, MachineAt(Now)));
+        Assert.Throws<OfflineFileFormatException>(() => MachineFile.Parse(pem).VerifyWithKeySet(scheme, b.KeySet, key, fp, MachineAt(Now)));
+
+        // The original (long nowUnixSeconds) overloads.
+        Assert.Throws<OfflineFileFormatException>(() => MachineFile.Parse(pem).VerifyAndDecrypt(scheme, b.PublicKey, key, fp, Now));
+        Assert.Throws<OfflineFileFormatException>(() => MachineFile.Parse(pem).VerifyWithClaims(scheme, b.PublicKey, key, fp, Now));
+        Assert.Throws<OfflineFileFormatException>(() => MachineFile.Parse(pem).VerifyWithKeySet(scheme, b.KeySet, key, fp, Now));
+        Assert.Throws<OfflineFileFormatException>(() => MachineFile.Parse(pem).VerifyAndDecrypt(scheme, b.KeySet, key, fp, Now));
+
+        // The clock-less overloads.
+        Assert.Throws<OfflineFileFormatException>(() => MachineFile.Parse(pem).VerifyAndDecrypt(scheme, b.PublicKey, key, fp));
+        Assert.Throws<OfflineFileFormatException>(() => MachineFile.Parse(pem).VerifyAndDecrypt(scheme, b.KeySet, key, fp));
+    }
+
+    [Theory]
+    [MemberData(nameof(MissingMachineIds))]
+    public void AMachineFileWithoutASignedId_IsMalformed_InThePairHelper(string missing)
+    {
+        using var b = new OfflineFileBuilder();
+
+        var ex = Assert.Throws<OfflineFileFormatException>(() => OfflineFiles.VerifyLicenseAndMachine(
+            b.LicensePem(b.LicensePayload(), true),
+            b.MachinePem(b.MachinePayload(a => a.Remove(missing)), true),
+            OfflineFileBuilder.LicenseKey, OfflineFileBuilder.Fingerprint, b.KeySet, Strict(Now)));
+        Assert.Contains(missing, ex.Message);
+    }
+
+    [Fact]
+    public void AMachineFileWithBothIds_AndTheOptionalOnesAbsent_Verifies()
+    {
+        using var b = new OfflineFileBuilder();
+        var pem = b.MachinePem(b.MachinePayload(), encrypted: true);
+
+        var machine = MachineFile.Parse(pem).VerifyWithKeySet(
+            LicenseScheme.Ed25519Sign, b.KeySet, OfflineFileBuilder.LicenseKey, OfflineFileBuilder.Fingerprint, MachineAt(Now)).Machine;
+
+        Assert.Equal(OfflineFileBuilder.LicenseId, machine.LicenseId);
+        Assert.Equal(OfflineFileBuilder.PolicyId, machine.PolicyId);
+        Assert.Null(machine.OwnerId);
     }
 
     private static LicenseVerifyOptions Strict(long now) => At(now, o => o with

@@ -39,7 +39,11 @@ jobs:
         uses: actions/setup-dotnet@v6
         timeout-minutes: 10
         with:
-          dotnet-version: 8.0.x
+          # Both SDKs (and their runtimes): the library and its tests target net8.0 AND net10.0, and
+          # `dotnet test` runs each TFM on its own runtime. The newest installed SDK builds.
+          dotnet-version: |
+            8.0.x
+            10.0.x
 
       - name: Restore
         run: dotnet restore Tamga.sln
@@ -76,8 +80,9 @@ jobs:
         with:
           # coverlet.msbuild writes next to the test project by default —
           # there is no ./coverage/ directory to point at (a previous
-          # `directory: ./coverage` here silently found 0 files).
-          files: ./tests/Tamga.Sdk.Tests/coverage.cobertura.xml
+          # `directory: ./coverage` here silently found 0 files). With two
+          # target frameworks it writes one file per TFM (coverage.<tfm>.cobertura.xml).
+          files: ./tests/Tamga.Sdk.Tests/coverage.net8.0.cobertura.xml,./tests/Tamga.Sdk.Tests/coverage.net10.0.cobertura.xml
           token: ${{ secrets.CODECOV_TOKEN }}
           # Required when CODECOV_TOKEN is the org's shared Global Upload
           # Token (one token for every Tamga SDK repo) rather than a

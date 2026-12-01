@@ -39,6 +39,8 @@ public class MachineFileTests
             ["id"] = machineId.ToString(),
             ["attributes"] = new JsonObject
             {
+                ["license_id"] = "01936f3e-0000-7000-8000-00000000b001",
+                ["policy_id"] = "01936f3e-0000-7000-8000-00000000c001",
                 ["fingerprint"] = fingerprint,
                 ["name"] = "test-machine",
             },

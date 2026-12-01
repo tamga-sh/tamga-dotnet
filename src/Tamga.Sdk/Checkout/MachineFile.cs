@@ -591,6 +591,16 @@ public sealed class MachineFile
         var meta = payload.Meta!;
         var machine = Machine.FromResource(payload.Data);
 
+        // Payload shape: the server signs license_id and policy_id into every machine file it has
+        // issued since 2026-09-06 (tamga-api MachineResource). A file without them is malformed, never
+        // a pass — older cached files must be checked out again. The seam below exists only so the
+        // repository's pre-2026-09-06 server-minted fixtures can still exercise the crypto stages.
+        if (!options.AllowLegacyFilesWithoutIds)
+        {
+            RequireSignedId(machine.LicenseId, "license_id");
+            RequireSignedId(machine.PolicyId, "policy_id");
+        }
+
         // An encrypted file already proved the fingerprint by opening: the AES key is derived from
         // it. A plain one never touched it, so without this a plain .machine copies to any number
         // of machines.
@@ -618,14 +628,8 @@ public sealed class MachineFile
             throw new LicenseFileExpiredException(exp, license: null, claims: meta);
         }
 
-        // The server signs license_id and policy_id into every machine file it issues. The
-        // repository's server-issued fixtures predate them, so the ids are required only when the
-        // caller asks a question that needs them (and by VerifyLicenseAndMachine).
-        // TODO-MACH-IDS: tighten to "required on every verified .machine" once the server-produced
-        // fixtures are regenerated (contract revision log 2026-12-01, item 8).
         if (options.ExpectedLicenseId is { } expectedLicense)
         {
-            RequireSignedId(machine.LicenseId, "license_id");
             if (machine.LicenseId != expectedLicense)
             {
                 throw new LicenseMismatchException("The machine file was issued for a different license than the expected one.");
@@ -634,8 +638,7 @@ public sealed class MachineFile
 
         if (options.ExpectedPolicyIds is { } policies)
         {
-            RequireSignedId(machine.PolicyId, "policy_id");
-            if (!policies.Contains(machine.PolicyId!.Value))
+            if (machine.PolicyId is not { } policyId || !policies.Contains(policyId))
             {
                 throw new PolicyMismatchException(machine.PolicyId, $"The machine file's policy {machine.PolicyId} is not one of the accepted policies.");
             }

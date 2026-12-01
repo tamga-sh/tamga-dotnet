@@ -2,7 +2,7 @@
 
 ## Local dev setup
 
-Requires the .NET 8 SDK. No `just`/`make` wrapper — run the `dotnet` CLI
+Requires the .NET 10 SDK (it builds both target frameworks) and the .NET 8 runtime to run the net8.0 test leg; CI installs both. No `just`/`make` wrapper — run the `dotnet` CLI
 directly.
 
 ```bash

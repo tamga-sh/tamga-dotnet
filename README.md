@@ -13,10 +13,13 @@ verification, and machine management into your .NET applications.
 dotnet add package Tamga.Sdk
 ```
 
-Targets `net8.0` only. Ed25519 has no BCL implementation before .NET 9, so
-the package takes a single non-BCL dependency, `NSec.Cryptography`
-(`src/Tamga.Sdk/Crypto/Ed25519.cs`). There is no `netstandard2.0` target, so
-the package will not install into a .NET Framework project.
+Targets `net8.0` and `net10.0`. .NET 8 left Microsoft support on 2026-11-10;
+it stays a target so consumers are not forced to upgrade, and `net10.0` (LTS)
+is added. Ed25519 has no BCL implementation on net8.0, so the package takes a
+single non-BCL dependency, `NSec.Cryptography` (`src/Tamga.Sdk/Crypto/Ed25519.cs`):
+24.4.0 on `net8.0` (what 2.2.x consumers already resolve) and 26.4.0 on
+`net10.0`. There is no `netstandard2.0` target, so the package will not
+install into a .NET Framework project.
 
 ## Quickstart
 
