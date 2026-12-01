@@ -741,4 +741,113 @@ public class HardeningOnlineTests
 
         Assert.DoesNotContain(Secret, ex.ToString());
     }
+
+    // ── Contract 2026-12-01 server implementation notes (addendum 4, section E) ──
+
+    [Theory]
+    [InlineData("LICENSE_SUSPENDED", 401, typeof(LicenseSuspendedException))]
+    [InlineData("LICENSE_SUSPENDED", 422, typeof(LicenseSuspendedException))]
+    [InlineData("LICENSE_EXPIRED", 401, typeof(LicenseExpiredException))]
+    [InlineData("LICENSE_EXPIRED", 422, typeof(LicenseExpiredException))]
+    public async Task TheLicenseStateCodes_MapToTheSameTypedError_AtEitherStatus_OnEveryValidationRoute(string code, int status, Type expected)
+    {
+        var (client, handler) = MakeClient();
+        for (var i = 0; i < 3; i++)
+        {
+            handler.Enqueue((HttpStatusCode)status, $$"""{"errors":[{"status":"{{status}}","code":"{{code}}","detail":"refused"}]}""");
+        }
+
+        var byKey = await Assert.ThrowsAnyAsync<TamgaApiException>(() => client.ValidateByKeyAsync("K"));
+        var byId = await Assert.ThrowsAnyAsync<TamgaApiException>(() => client.ValidateByIdAsync(Guid.NewGuid()));
+        var checkout = await Assert.ThrowsAnyAsync<TamgaApiException>(() => client.CheckOutLicenseAsync(Guid.NewGuid()));
+
+        Assert.All(new[] { byKey, byId, checkout }, ex =>
+        {
+            Assert.IsType(expected, ex);
+            Assert.Equal((ushort)status, ex.Error.Status);
+        });
+    }
+
+    [Fact]
+    public async Task ARejectedValidateKeyBody_SurfacesItsCodeAt422_WithNoHttp400Assumption()
+    {
+        var (client, handler) = MakeClient();
+        handler.Enqueue(HttpStatusCode.UnprocessableEntity, """{"errors":[{"status":"422","code":"BODY_INVALID","detail":"unknown field `extra`"}]}""");
+
+        var ex = await Assert.ThrowsAsync<TamgaApiException>(() => client.ValidateByKeyAsync("K"));
+
+        Assert.Equal("BODY_INVALID", ex.Error.Code);
+        Assert.Equal((ushort)422, ex.Error.Status);
+        Assert.Contains("unknown field", ex.Error.Detail);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SigningKeyMissing_IsATypedError_NeverASilentDowngrade_EvenWhenSigningIsNotRequired(bool require)
+    {
+        // The server never answers unsigned when a signature was requested and the account has no
+        // Ed25519 key: it answers 422 SIGNING_KEY_MISSING, whatever `Require` says client-side.
+        var handler = new MockHttpMessageHandler();
+        handler.Enqueue(HttpStatusCode.UnprocessableEntity, """{"errors":[{"status":"422","code":"SIGNING_KEY_MISSING","detail":"no key"}]}""");
+
+        var ex = await Assert.ThrowsAsync<SigningKeyMissingException>(() => SigningClient(handler, require).ValidateByKeyAsync("K"));
+
+        Assert.Equal("SIGNING_KEY_MISSING", ex.Error.Code);
+        Assert.Single(handler.Requests);
+    }
+
+    [Fact]
+    public async Task ASignedRequest_AsksForTheIdentityEncoding_SoTheDigestIsOverTheBytesTheServerSigned()
+    {
+        var handler = new MockHttpMessageHandler();
+        handler.Enqueue(HttpStatusCode.OK, Validation(Guid.NewGuid(), Product, Policy));
+        handler.Enqueue(HttpStatusCode.OK, Validation(Guid.NewGuid(), Product, Policy));
+
+        await SigningClient(handler, require: false).ValidateByKeyAsync("K");
+        var unsigned = new TamgaClient(new TamgaClientOptions { AccountId = "acct-1", BaseUrl = "https://api.tamga.test" }, new HttpClient(handler));
+        await unsigned.ValidateByKeyAsync("K");
+
+        Assert.Equal("identity", handler.Requests[0].Request.Headers.GetValues("Accept-Encoding").Single());
+        Assert.False(handler.Requests[1].Request.Headers.Contains("Accept-Encoding"));
+    }
+
+    [Fact]
+    public async Task ASignedAnswerThatArrivesContentEncoded_FailsVerification_RatherThanBeingHashedAsReceived()
+    {
+        using var signer = new TestSigner();
+        const string nonce = "abcdefghijklmnopqrstuvwxyz012345";
+        var handler = new MockHttpMessageHandler();
+        handler.Enqueue(request =>
+        {
+            var body = Validation(Guid.NewGuid(), Product, Policy);
+            var signed = signer.Sign("POST", "/v1/accounts/acct-1/licenses/actions/validate-key", nonce, body, DateTimeOffset.UtcNow.ToUnixTimeSeconds(), request.Content!.ReadAsByteArrayAsync().GetAwaiter().GetResult());
+
+            // A relay that gzips the body after it was signed: the bytes received are the compressed ones.
+            using var compressed = new MemoryStream();
+            using (var gzip = new System.IO.Compression.GZipStream(compressed, System.IO.Compression.CompressionLevel.Fastest, leaveOpen: true))
+            {
+                gzip.Write(System.Text.Encoding.UTF8.GetBytes(body));
+            }
+
+            var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(compressed.ToArray()) };
+            response.Content.Headers.ContentEncoding.Add("gzip");
+            foreach (var header in signed.Headers)
+            {
+                response.Headers.TryAddWithoutValidation(header.Key, header.Value);
+            }
+
+            return response;
+        });
+        var options = new TamgaClientOptions
+        {
+            AccountId = "acct-1",
+            BaseUrl = "https://api.tamga.test",
+            ResponseSigning = new ResponseSigningOptions(Tamga.Sdk.Checkout.SigningKeySet.FromPublicKeys(signer.PublicKeyB64), Require: true),
+            NonceFactory = () => nonce,
+        };
+        using var client = new TamgaClient(options, new HttpClient(handler));
+
+        await Assert.ThrowsAsync<ResponseSignatureInvalidException>(() => client.ValidateByKeyAsync("K"));
+    }
 }
