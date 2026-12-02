@@ -154,3 +154,15 @@ public sealed class UnixOnlyTheoryAttribute : TheoryAttribute
         }
     }
 }
+
+/// <summary>As <see cref="UnixOnlyTheoryAttribute"/>, for a single fact.</summary>
+public sealed class UnixOnlyFactAttribute : FactAttribute
+{
+    public UnixOnlyFactAttribute()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Skip = "Needs symlinks and ':' in file names; the Linux reader is not used on Windows.";
+        }
+    }
+}

@@ -42,6 +42,29 @@ public class MountInfoTests
         Assert.Equal(expected, MountInfo.IsDeviceNumber(Encoding.ASCII.GetBytes(text)));
 
     [Fact]
+    public void AMountInfoOver100KB_AndOver5MiB_StillYieldsTheLastRootLine()
+    {
+        var text = new StringBuilder();
+        for (var i = 0; i < 1500; i++)
+        {
+            text.Append(i).Append(" 28 0:").Append(i + 100).Append(" / /var/lib/containers/overlay/mount-").Append(i).Append(" rw - overlay overlay rw\n");
+        }
+
+        text.Append("28 1 8:7 / / rw - ext4 /dev/sda rw\n");
+        Assert.InRange(text.Length, 100 * 1024, 1024 * 1024);
+        Assert.Equal("8:7", Root(text.ToString()));
+
+        for (var i = 0; i < 150_000; i++)
+        {
+            text.Append(i).Append(" 28 0:").Append(i + 100).Append(" / /mnt/volume-").Append(i).Append(" rw - tmpfs tmpfs rw\n");
+        }
+
+        text.Append("29 1 9:9 / / rw - ext4 /dev/sdb rw\n");
+        Assert.True(text.Length > 5 * 1024 * 1024);
+        Assert.Equal("9:9", Root(text.ToString()));
+    }
+
+    [Fact]
     public void ArbitraryBytes_NeverThrow()
     {
         var random = new Random(5);

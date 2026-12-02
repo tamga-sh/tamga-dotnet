@@ -110,7 +110,7 @@ public sealed class LinuxHardwareReaderEdgeTests : IDisposable
         }
     }
 
-    [Fact]
+    [UnixOnlyFact]
     public void ALargeMountInfo_IsNeverTruncated_SoTheRootLineIsStillFound()
     {
         // ~6 MiB, far past any identifier-file cap: the root line is the LAST line. A reader that capped
@@ -136,7 +136,7 @@ public sealed class LinuxHardwareReaderEdgeTests : IDisposable
         Assert.Equal("value:BIGMOUNTS-1", HardwareVectors.Describe(Read(HardwareFingerprintSource.BootDiskSerial)));
     }
 
-    [Fact]
+    [UnixOnlyFact]
     public void AMountInfoOver100KB_KeepsItsRootLine()
     {
         var sysfs = "sys/devices/pci0000:00/0000:00:1f.2/block/sda";
