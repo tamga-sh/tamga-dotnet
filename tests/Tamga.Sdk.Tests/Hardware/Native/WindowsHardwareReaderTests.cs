@@ -110,4 +110,47 @@ public class WindowsHardwareReaderTests
         Assert.Null(serial);
         Assert.Equal(HardwareFingerprintUnavailableReason.Missing, failure.Reason);
     }
+
+    [WindowsOnlyFact]
+    public void ATinyInitialBuffer_IsGrownAndRetried_ForTheAdaptersAndTheDiskQueries()
+    {
+        // Forces ERROR_BUFFER_OVERFLOW / ERROR_MORE_DATA / ERROR_INSUFFICIENT_BUFFER on the real OS.
+        var adapters = WindowsNative.TryGetAdapters(out var list, out var adapterFailure, initialBytes: 8);
+        Assert.True(adapters || adapterFailure.Reason == HardwareFingerprintUnavailableReason.Missing, HardwareFingerprintWire.Label(adapterFailure.Reason));
+        Assert.Equal(adapters, list is not null);
+
+        var root = Path.GetPathRoot(Environment.SystemDirectory)!.TrimEnd('\\');
+        var disk = WindowsNative.TryGetBootDiskSerial(root, out var serial, out var diskFailure, initialReplyBytes: 4);
+        Assert.True(
+            disk || diskFailure.Reason is HardwareFingerprintUnavailableReason.Missing or HardwareFingerprintUnavailableReason.PermissionDenied or HardwareFingerprintUnavailableReason.IoError,
+            HardwareFingerprintWire.Label(diskFailure.Reason));
+        Assert.Equal(disk, serial is not null);
+    }
+
+    [Fact]
+    [SupportedOSPlatform("windows")]
+    public void ARegistryValue_IsMissing_WhenNotAString_OrWhenItHoldsANulOrNonAsciiText_NeverTruncated()
+    {
+        Assert.Equal("value:6a1b2c3d", HardwareVectors.Describe(WindowsHardwareReader.FromRegistryValue("6A1B2C3D")));
+        Assert.Equal("reason:missing", HardwareVectors.Describe(WindowsHardwareReader.FromRegistryValue(null)));
+        Assert.Equal("reason:missing", HardwareVectors.Describe(WindowsHardwareReader.FromRegistryValue(42)));
+        Assert.Equal("reason:missing", HardwareVectors.Describe(WindowsHardwareReader.FromRegistryValue(new byte[] { 1, 2 })));
+        Assert.Equal("reason:missing", HardwareVectors.Describe(WindowsHardwareReader.FromRegistryValue("ABC\0DEF")));
+        Assert.Equal("reason:missing", HardwareVectors.Describe(WindowsHardwareReader.FromRegistryValue("ABC\uD800DEF")));
+        Assert.Equal("reason:missing", HardwareVectors.Describe(WindowsHardwareReader.FromRegistryValue("ABC\u00E9")));
+        Assert.Equal("reason:placeholder", HardwareVectors.Describe(WindowsHardwareReader.FromRegistryValue("None")));
+    }
+
+    [Fact]
+    [SupportedOSPlatform("windows")]
+    public void TheSerialChain_TakesTheSystemSerial_ThenTheBoard_AndReportsTheSystemReasonWhenNeitherIsUsable()
+    {
+        var usable = SourceRead.Ok("BOARD");
+        var missing = SourceRead.Fail(HardwareFingerprintUnavailableReason.Missing);
+        var placeholder = SourceRead.Fail(HardwareFingerprintUnavailableReason.Placeholder);
+
+        Assert.Equal("value:SYS", HardwareVectors.Describe(WindowsHardwareReader.SerialChain(new SmbiosFields(missing, SourceRead.Ok("SYS"), usable))));
+        Assert.Equal("value:BOARD", HardwareVectors.Describe(WindowsHardwareReader.SerialChain(new SmbiosFields(missing, placeholder, usable))));
+        Assert.Equal("reason:placeholder", HardwareVectors.Describe(WindowsHardwareReader.SerialChain(new SmbiosFields(missing, placeholder, missing))));
+    }
 }

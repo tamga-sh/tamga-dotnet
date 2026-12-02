@@ -69,4 +69,16 @@ public class MacOsHardwareReaderTests
         Assert.Equal("value:SECRET-VALUE", HardwareVectors.Describe(read));
         Assert.All(bytes, b => Assert.Equal(0, b));
     }
+
+    [MacOnlyFact]
+    public void ABufferHandedToTheRule_IsWipedOnTheFailurePathToo_AndTheResultNeverEchoesIt()
+    {
+        var failing = "RAWSECRET-7Q3Z\u0001"u8.ToArray();
+
+        var read = MacOsHardwareReader.FromNative(MacOsNative.ReadFailure.None, failing, static b => HardwareValueRules.Serial(b));
+
+        Assert.Equal("reason:missing", HardwareVectors.Describe(read));
+        Assert.All(failing, b => Assert.Equal(0, b));
+        Assert.DoesNotContain("RAWSECRET", read.ToString(), StringComparison.Ordinal);
+    }
 }

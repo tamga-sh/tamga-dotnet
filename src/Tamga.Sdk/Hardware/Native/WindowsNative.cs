@@ -36,6 +36,7 @@ internal static partial class WindowsNative
     private const int ErrorInsufficientBuffer = 122;
     private const int ErrorMoreData = 234;
     private const int ErrorNotFound = 1168;
+    private const int ErrorNoData = 232;
 
     /// <summary>Upper bound for any reply buffer; none of these structures can legitimately approach it.</summary>
     private const int MaxBufferBytes = 4 * 1024 * 1024;
@@ -105,11 +106,11 @@ internal static partial class WindowsNative
     /// The serial of the physical disk behind the system volume, as the raw bytes the driver
     /// returned. <paramref name="systemDrive"/> is a drive designator such as <c>C:</c>.
     /// </summary>
-    internal static bool TryGetBootDiskSerial(string systemDrive, out byte[]? serial, out Failure failure)
+    internal static bool TryGetBootDiskSerial(string systemDrive, out byte[]? serial, out Failure failure, int initialReplyBytes = InitialReplyBytes)
     {
         serial = null;
 
-        if (!TryQueryVolumeDisk(systemDrive, out var disk, out failure))
+        if (!TryQueryVolumeDisk(systemDrive, initialReplyBytes, out var disk, out failure))
         {
             return false;
         }
@@ -126,7 +127,7 @@ internal static partial class WindowsNative
         // STORAGE_PROPERTY_QUERY { PropertyId = StorageDeviceProperty (0); QueryType =
         // PropertyStandardQuery (0); AdditionalParameters[1] } — 12 bytes with padding, all zero.
         var query = new byte[12];
-        var reply = IoControl(handle, IoctlStorageQueryProperty, query, out failure);
+        var reply = IoControl(handle, IoctlStorageQueryProperty, query, initialReplyBytes, out failure);
         if (reply is null)
         {
             return false;
@@ -150,7 +151,7 @@ internal static partial class WindowsNative
         }
     }
 
-    private static bool TryQueryVolumeDisk(string systemDrive, out uint disk, out Failure failure)
+    private static bool TryQueryVolumeDisk(string systemDrive, int initialReplyBytes, out uint disk, out Failure failure)
     {
         disk = 0;
         using var volume = CreateFile($@"\\.\{systemDrive}", 0, FileShareReadWrite, 0, OpenExisting, 0, 0);
@@ -160,30 +161,37 @@ internal static partial class WindowsNative
             return false;
         }
 
-        var reply = IoControl(volume, IoctlVolumeGetVolumeDiskExtents, [], out failure);
+        var reply = IoControl(volume, IoctlVolumeGetVolumeDiskExtents, [], initialReplyBytes, out failure);
         if (reply is null)
         {
             return false;
         }
 
-        if (WindowsStructs.LowestDiskNumber(reply) is not { } lowest)
+        try
         {
-            failure = new Failure(HardwareFingerprintUnavailableReason.Missing, null);
-            return false;
-        }
+            if (WindowsStructs.LowestDiskNumber(reply) is not { } lowest)
+            {
+                failure = new Failure(HardwareFingerprintUnavailableReason.Missing, null);
+                return false;
+            }
 
-        disk = lowest;
-        failure = default;
-        return true;
+            disk = lowest;
+            failure = default;
+            return true;
+        }
+        finally
+        {
+            System.Security.Cryptography.CryptographicOperations.ZeroMemory(reply);
+        }
     }
 
     /// <summary>
     /// <c>DeviceIoControl</c> with a growing reply buffer. Returns exactly the bytes the driver
     /// wrote, or <see langword="null"/> with <paramref name="failure"/> set.
     /// </summary>
-    private static byte[]? IoControl(SafeFileHandle handle, uint code, byte[] input, out Failure failure)
+    private static byte[]? IoControl(SafeFileHandle handle, uint code, byte[] input, int initialReplyBytes, out Failure failure)
     {
-        var size = InitialReplyBytes;
+        var size = Math.Max(1, initialReplyBytes);
         for (var attempt = 0; attempt < MaxAttempts; attempt++)
         {
             var output = new byte[size];
@@ -211,10 +219,10 @@ internal static partial class WindowsNative
     }
 
     /// <summary>Every adapter <c>GetAdaptersAddresses</c> lists, as its GUID name, type and address; selection is in <see cref="WindowsStructs.SelectPermanentMac"/>.</summary>
-    internal static bool TryGetAdapters(out List<WindowsStructs.Adapter>? adapters, out Failure failure)
+    internal static bool TryGetAdapters(out List<WindowsStructs.Adapter>? adapters, out Failure failure, int initialBytes = InitialReplyBytes)
     {
         adapters = null;
-        uint size = InitialReplyBytes;
+        var size = (uint)Math.Max(1, initialBytes);
         for (var attempt = 0; attempt < MaxAttempts; attempt++)
         {
             // Pinned-object-heap array: its address is stable, which is what lets the adapter list's
@@ -230,6 +238,13 @@ internal static partial class WindowsNative
                     adapters = WindowsStructs.Adapters(buffer, baseAddress);
                     failure = default;
                     return true;
+                }
+
+                if (status == ErrorNoData)
+                {
+                    // No eligible adapter at all is not a failure of the call: there is no value.
+                    failure = new Failure(HardwareFingerprintUnavailableReason.Missing, null);
+                    return false;
                 }
 
                 if (status != ErrorBufferOverflow || size > MaxBufferBytes)

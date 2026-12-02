@@ -57,3 +57,22 @@ case "$rc1" in
     exit 1
     ;;
 esac
+
+# Per-source report: pin each source in turn and say what it returns on this runner, so a log never
+# has to be read as "the source works" when it only says "the first usable source was X". Prints the
+# label and "usable" or the reasons, never a value. A source that exits with anything but 0 or 1 fails.
+for label in smbios-system-uuid smbios-serial platform-uuid boot-disk-serial permanent-mac os-machine-id; do
+  extra=""
+  [ "$label" = "os-machine-id" ] && extra="--allow-os-install-ids"
+  out=$("$@" --sources "$label" $extra 2>"$ERR")
+  rc=$?
+  case "$rc" in
+    0) echo "source $label: usable" ;;
+    1) echo "source $label: $(tr '\n' ' ' <"$ERR")" ;;
+    *)
+      echo "smoke: source $label exited $rc" >&2
+      cat "$ERR" >&2
+      exit 1
+      ;;
+  esac
+done

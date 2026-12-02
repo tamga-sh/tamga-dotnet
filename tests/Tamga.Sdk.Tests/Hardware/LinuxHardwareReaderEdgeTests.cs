@@ -111,6 +111,78 @@ public sealed class LinuxHardwareReaderEdgeTests : IDisposable
     }
 
     [Fact]
+    public void ALargeMountInfo_IsNeverTruncated_SoTheRootLineIsStillFound()
+    {
+        // ~6 MiB, far past any identifier-file cap: the root line is the LAST line. A reader that capped
+        // /proc/self/mountinfo would lose it and silently fall through to a weaker source.
+        var sysfs = "sys/devices/pci0000:00/0000:00:1f.2/block/sda";
+        Directory.CreateDirectory(Path.Join(_root, sysfs));
+        File.WriteAllText(Path.Join(_root, sysfs, "dev"), "8:0\n");
+        Directory.CreateDirectory(Path.Join(_root, "sys/dev/block"));
+        File.CreateSymbolicLink(Path.Join(_root, "sys/dev/block/8:0"), "../../devices/pci0000:00/0000:00:1f.2/block/sda");
+        Put("run/udev/data/b8:0", "E:ID_SERIAL_SHORT=BIGMOUNTS-1\n"u8.ToArray());
+
+        var text = new System.Text.StringBuilder();
+        for (var i = 0; i < 150_000; i++)
+        {
+            text.Append(i).Append(" 28 0:").Append(i + 100).Append(" / /mnt/volume-").Append(i).Append(" rw - tmpfs tmpfs rw\n");
+        }
+
+        text.Append("28 1 8:0 / / rw - ext4 /dev/sda rw\n");
+        var bytes = System.Text.Encoding.UTF8.GetBytes(text.ToString());
+        Assert.True(bytes.Length > 5 * 1024 * 1024);
+        Put("proc/self/mountinfo", bytes);
+
+        Assert.Equal("value:BIGMOUNTS-1", HardwareVectors.Describe(Read(HardwareFingerprintSource.BootDiskSerial)));
+    }
+
+    [Fact]
+    public void AMountInfoOver100KB_KeepsItsRootLine()
+    {
+        var sysfs = "sys/devices/pci0000:00/0000:00:1f.2/block/sda";
+        Directory.CreateDirectory(Path.Join(_root, sysfs));
+        File.WriteAllText(Path.Join(_root, sysfs, "dev"), "8:0\n");
+        Directory.CreateDirectory(Path.Join(_root, "sys/dev/block"));
+        File.CreateSymbolicLink(Path.Join(_root, "sys/dev/block/8:0"), "../../devices/pci0000:00/0000:00:1f.2/block/sda");
+        Put("run/udev/data/b8:0", "E:ID_SERIAL_SHORT=MOUNTS-700\n"u8.ToArray());
+
+        var text = new System.Text.StringBuilder();
+        for (var i = 0; i < 1500; i++)
+        {
+            text.Append(i).Append(" 28 0:").Append(i + 100).Append(" / /var/lib/containers/storage/overlay/mount-").Append(i).Append(" rw - overlay overlay rw\n");
+        }
+
+        text.Append("28 1 8:0 / / rw - ext4 /dev/sda rw\n");
+        var bytes = System.Text.Encoding.UTF8.GetBytes(text.ToString());
+        Assert.InRange(bytes.Length, 100 * 1024, 1024 * 1024);
+        Put("proc/self/mountinfo", bytes);
+
+        Assert.Equal("value:MOUNTS-700", HardwareVectors.Describe(Read(HardwareFingerprintSource.BootDiskSerial)));
+    }
+
+    [UnixNonRootFact]
+    [UnsupportedOSPlatform("windows")]
+    public void AnUnreadableSlavesDirectory_IsMissing_NotAnException()
+    {
+        Put("proc/self/mountinfo", "28 1 253:0 / / rw - ext4 /dev/mapper/x rw\n"u8.ToArray());
+        var dm = "sys/devices/virtual/block/dm-0";
+        Directory.CreateDirectory(Path.Join(_root, dm, "dm"));
+        var slaves = Path.Join(_root, dm, "slaves");
+        Directory.CreateDirectory(slaves);
+        Directory.CreateDirectory(Path.Join(_root, "sys/dev/block"));
+        File.CreateSymbolicLink(Path.Join(_root, "sys/dev/block/253:0"), "../../devices/virtual/block/dm-0");
+        File.SetUnixFileMode(slaves, UnixFileMode.None);
+        try
+        {
+            Assert.Equal("reason:missing", HardwareVectors.Describe(Read(HardwareFingerprintSource.BootDiskSerial)));
+        }
+        finally
+        {
+            File.SetUnixFileMode(slaves, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+    }
+
+    [Fact]
     public void AnAbsentFile_IsMissing_ForEveryFileSource()
     {
         foreach (var source in new[]

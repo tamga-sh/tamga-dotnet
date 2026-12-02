@@ -17,6 +17,13 @@ internal sealed class LinuxHardwareReader(string root) : IHardwareSourceReader
     /// <summary>No identifier file approaches this; a larger one is not read to the end.</summary>
     private const int MaxFileBytes = 4 * 1024 * 1024;
 
+    /// <summary>
+    /// <c>/proc/self/mountinfo</c> is NEVER capped below what an array can hold: it grows with the number
+    /// of mounts (a container host has thousands), and a cap that truncates it makes the root line
+    /// vanish, so the source silently falls through to a weaker one on exactly the busiest machines.
+    /// </summary>
+    private const int MountInfoMaxBytes = 0x7FFFFFC7; // Array.MaxLength, which is not a constant
+
     private static readonly byte[] AssignTypePermanent = "0"u8.ToArray();
 
     /// <summary>The reader for the running system.</summary>
@@ -84,7 +91,7 @@ internal sealed class LinuxHardwareReader(string root) : IHardwareSourceReader
 
     private SourceRead ReadBootDiskSerial()
     {
-        var mountInfo = ReadFile("proc/self/mountinfo");
+        var mountInfo = FileRead.Read(Path.Join(root, "proc/self/mountinfo"), MountInfoMaxBytes);
         string? device;
         try
         {
@@ -372,9 +379,9 @@ internal sealed class LinuxHardwareReader(string root) : IHardwareSourceReader
 
     private static SourceRead Missing() => SourceRead.Fail(HardwareFingerprintUnavailableReason.Missing);
 
-    private FileRead ReadFile(string relative) => FileRead.Read(Path.Join(root, relative));
+    private FileRead ReadFile(string relative) => FileRead.Read(Path.Join(root, relative), MaxFileBytes);
 
-    private static FileRead ReadIn(string directory, string name) => FileRead.Read(Path.Join(directory, name));
+    private static FileRead ReadIn(string directory, string name) => FileRead.Read(Path.Join(directory, name), MaxFileBytes);
 
     /// <summary>The outcome of reading one file: its bytes, or why not.</summary>
     private readonly struct FileRead
@@ -400,12 +407,12 @@ internal sealed class LinuxHardwareReader(string root) : IHardwareSourceReader
             }
         }
 
-        internal static FileRead Read(string path)
+        internal static FileRead Read(string path, int maxBytes)
         {
             try
             {
                 using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1, FileOptions.None);
-                var bytes = ReadToEnd(stream);
+                var bytes = ReadToEnd(stream, maxBytes);
                 return bytes is null
                     ? new FileRead(null, SourceRead.Fail(HardwareFingerprintUnavailableReason.IoError), isAbsent: false)
                     : new FileRead(bytes, default, isAbsent: false);
@@ -429,36 +436,40 @@ internal sealed class LinuxHardwareReader(string root) : IHardwareSourceReader
             }
         }
 
-        /// <summary>Reads to the end (sysfs files report a length of 0, so the length cannot size the buffer); <see langword="null"/> past the size cap.</summary>
-        private static byte[]? ReadToEnd(Stream stream)
+        /// <summary>Reads to the end (sysfs and procfs files report a length of 0, so the length cannot size the buffer); <see langword="null"/> past <paramref name="maxBytes"/>. The buffer is wiped on every path, a failed read included.</summary>
+        private static byte[]? ReadToEnd(Stream stream, int maxBytes)
         {
             var buffer = new byte[256];
             var length = 0;
-            while (true)
+            try
             {
-                if (length == buffer.Length)
+                while (true)
                 {
-                    if (buffer.Length >= MaxFileBytes)
+                    if (length == buffer.Length)
                     {
+                        if (buffer.Length >= maxBytes)
+                        {
+                            return null;
+                        }
+
+                        var bigger = new byte[(int)Math.Min((long)buffer.Length * 4, maxBytes)];
+                        buffer.AsSpan(0, length).CopyTo(bigger);
                         System.Security.Cryptography.CryptographicOperations.ZeroMemory(buffer);
-                        return null;
+                        buffer = bigger;
                     }
 
-                    var bigger = new byte[buffer.Length * 4];
-                    buffer.AsSpan(0, length).CopyTo(bigger);
-                    System.Security.Cryptography.CryptographicOperations.ZeroMemory(buffer);
-                    buffer = bigger;
-                }
+                    var read = stream.Read(buffer, length, buffer.Length - length);
+                    if (read == 0)
+                    {
+                        return buffer.AsSpan(0, length).ToArray();
+                    }
 
-                var read = stream.Read(buffer, length, buffer.Length - length);
-                if (read == 0)
-                {
-                    var exact = buffer.AsSpan(0, length).ToArray();
-                    System.Security.Cryptography.CryptographicOperations.ZeroMemory(buffer);
-                    return exact;
+                    length += read;
                 }
-
-                length += read;
+            }
+            finally
+            {
+                System.Security.Cryptography.CryptographicOperations.ZeroMemory(buffer);
             }
         }
     }
