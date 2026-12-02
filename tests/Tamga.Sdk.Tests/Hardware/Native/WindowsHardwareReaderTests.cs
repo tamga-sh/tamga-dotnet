@@ -250,6 +250,8 @@ public class WindowsHardwareReaderTests
     [InlineData("C", null)]
     [InlineData("\\\\server\\share", null)]
     [InlineData("1:\\x", null)]
+    [InlineData("\u00E9:\\x", null)] // a non-ASCII letter is not a drive letter
+    [InlineData("\u0416:\\x", null)]
     [InlineData(null, null)]
     [SupportedOSPlatform("windows")]
     public void TheSystemDrive_IsTheRootWithoutItsTrailingBackslash(string? systemDirectory, string? expected) =>

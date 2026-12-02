@@ -51,8 +51,12 @@ public class WindowsNativeDecisionTests
         Assert.Equal((WindowsNative.AdaptersOutcome)expected, WindowsNative.ClassifyAdapters(status, 4096));
 
     [Fact]
-    public void AnOverflowAnswerPastTheCap_IsAFailure_NotAnEndlessGrowth() =>
+    public void AnOverflowAnswer_IsGrown_UpToExactlyTheCap_AndRefusedOneByteBeyondIt()
+    {
+        Assert.Equal(WindowsNative.AdaptersOutcome.Grow, WindowsNative.ClassifyAdapters(111, MaxBytes - 1));
+        Assert.Equal(WindowsNative.AdaptersOutcome.Grow, WindowsNative.ClassifyAdapters(111, MaxBytes));
         Assert.Equal(WindowsNative.AdaptersOutcome.Failed, WindowsNative.ClassifyAdapters(111, MaxBytes + 1));
+    }
 
     [Fact]
     public void TheFirmwareSizeAnswer_ZeroIsMappedAndAnAbsurdSizeIsAnIoError()

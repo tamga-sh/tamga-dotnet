@@ -346,7 +346,14 @@ internal static class HardwareValueRules
         return true;
     }
 
-    private static void Wipe(Span<char> buffer) => CryptographicOperations.ZeroMemory(MemoryMarshal.AsBytes(buffer));
+    /// <summary>
+    /// Zeroes a scratch char buffer. BEST EFFORT, and said so on purpose: the callers pass a
+    /// <c>stackalloc</c> buffer that no test can observe after the method returns, so only this helper is
+    /// tested (that it zeroes what it is given), not that every call site reaches it. The immutable
+    /// <see cref="string"/> built from the buffer cannot be wiped at all, which is why the contract asks only
+    /// that raw buffers be zeroed "where the language allows".
+    /// </summary>
+    internal static void Wipe(Span<char> buffer) => CryptographicOperations.ZeroMemory(MemoryMarshal.AsBytes(buffer));
 
     /// <summary>The UTF-8 bytes of <paramref name="text"/>, for callers that hold a string and need the byte rules.</summary>
     internal static byte[] Utf8(string text) => Encoding.UTF8.GetBytes(text);
