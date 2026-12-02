@@ -95,8 +95,8 @@ internal static class HardwareDetector
     };
 
     /// <summary>Runs detection for <paramref name="namespaceUuid"/> and returns the first usable source, or throws.</summary>
-    /// <exception cref="ArgumentException">A pinned source list is empty, repeats a source, is undefined, or pins <c>os-machine-id</c> without opting in.</exception>
-    /// <exception cref="InvalidFingerprintNamespaceException"><paramref name="namespaceUuid"/> is not a lowercase hyphenated UUID.</exception>
+    /// <exception cref="InvalidFingerprintNamespaceException"><paramref name="namespaceUuid"/> is not a lowercase hyphenated UUID. Checked first, before the options and before any read.</exception>
+    /// <exception cref="InvalidFingerprintOptionsException">A pinned source list is empty, repeats a source, names an undefined source, or pins <c>os-machine-id</c> without opting in. Checked before any read.</exception>
     /// <exception cref="NoUsableFingerprintSourceException">Every source failed.</exception>
     public static HardwareFingerprint Detect(
         string namespaceUuid,
@@ -146,26 +146,26 @@ internal static class HardwareDetector
     {
         if (pinned.Count == 0)
         {
-            throw new ArgumentException("A pinned source list must name at least one source; use null for the default order.", nameof(pinned));
+            throw new InvalidFingerprintOptionsException("A pinned source list must name at least one source; use null for the default order.");
         }
 
         var seen = new HashSet<HardwareFingerprintSource>();
         foreach (var source in pinned)
         {
-            // Throws ArgumentOutOfRangeException for an undefined member, so an unknown value can
-            // never be silently skipped or hashed under a label that does not exist.
-            _ = HardwareFingerprintWire.Label(source);
+            if (!Enum.IsDefined(source))
+            {
+                throw new InvalidFingerprintOptionsException("A pinned source is not one of the six defined hardware fingerprint sources.");
+            }
 
             if (!seen.Add(source))
             {
-                throw new ArgumentException($"Source '{HardwareFingerprintWire.Label(source)}' is pinned more than once.", nameof(pinned));
+                throw new InvalidFingerprintOptionsException($"Source '{HardwareFingerprintWire.Label(source)}' is pinned more than once.");
             }
 
             if (source == HardwareFingerprintSource.OsMachineId && !allowOsInstall)
             {
-                throw new ArgumentException(
-                    "Pinning 'os-machine-id' requires HardwareFingerprintOptions.AllowOsInstallIds = true. " + OsInstallHint,
-                    nameof(pinned));
+                throw new InvalidFingerprintOptionsException(
+                    "Pinning 'os-machine-id' requires HardwareFingerprintOptions.AllowOsInstallIds = true. " + OsInstallHint);
             }
         }
 

@@ -24,9 +24,10 @@ internal static partial class WindowsNative
     private const uint FileShareReadWrite = 0x3;
     private const uint OpenExisting = 3;
 
-    // GAA_FLAG_SKIP_UNICAST | SKIP_ANYCAST | SKIP_MULTICAST | SKIP_DNS_SERVER: only the physical
-    // address and the adapter name are used, so the variable-length address lists are not requested.
-    private const uint SkipAddressLists = 0x1 | 0x2 | 0x4 | 0x8;
+    // GAA_FLAG_SKIP_ANYCAST | SKIP_MULTICAST | SKIP_DNS_SERVER (0x0E), exactly as the contract says.
+    // GAA_FLAG_SKIP_UNICAST and GAA_FLAG_INCLUDE_ALL_INTERFACES are deliberately NOT set: the second
+    // would add adapters the contract does not select, and neither is needed for the address.
+    private const uint SkipAddressLists = 0x2 | 0x4 | 0x8;
 
     private const int ErrorAccessDenied = 5;
     private const int ErrorInvalidFunction = 1;

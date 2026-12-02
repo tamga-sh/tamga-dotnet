@@ -188,7 +188,7 @@ strong it is (`Strength`).
 | `smbios-serial` | `hardware` | default (system, then baseboard serial) | default (`IOPlatformSerialNumber`) | only when pinned; root-only |
 | `platform-uuid` | `hardware` | - | default (`IOPlatformUUID`) | - |
 | `boot-disk-serial` | `hardware` | default | - | default; readable by any user, but many VM disks have no serial |
-| `permanent-mac` | `hardware-weak` | default | - | default; changes with the NIC |
+| `permanent-mac` | `hardware-weak` | default; virtual adapters (Hyper-V, VMware, TAP) report Ethernet and **may be selected** | - | default; changes with the NIC |
 | `os-machine-id` | `os-install` | opt-in (`MachineGuid`) | - | opt-in (`/etc/machine-id`) |
 
 The default order per platform is: Windows
@@ -197,7 +197,8 @@ The default order per platform is: Windows
 usable source wins. None of these needs administrator rights or root, except the two
 Linux SMBIOS files. If no source is usable, `NoUsableFingerprintSourceException.Tried`
 lists every source with its reason (`not-on-this-platform`, `permission-denied`,
-`missing`, `placeholder` or `io-error`); there is never a silent fallback.
+`missing`, `placeholder` or `io-error`); there is never a silent fallback. On a platform with
+nothing to try, `Tried` is empty and `Reason` is `not-on-this-platform`.
 Detection never starts a process (`wmic`, `ioreg`, `dmidecode`) and never touches the network.
 
 **3. Root Linux services.** The default order never reads the SMBIOS UUID, so that a root
@@ -219,7 +220,7 @@ resistance: the value is re-read from the hardware every time.
 **5. OS-install ids are refused by default.** `/etc/machine-id` and `MachineGuid` are copied
 by a plain disk image, so two clones would share one fingerprint and one seat. They are
 used only with `AllowOsInstallIds = true`, and the result then reports `Strength ==
-OsInstall`. Pinning `os-machine-id` without the opt-in is an `ArgumentException`.
+OsInstall`. Pinning `os-machine-id` without the opt-in is an `InvalidFingerprintOptionsException` (`invalid-options`), raised before anything is read; an empty, repeated or undefined pin is too.
 
 **6. Offline caveat.** A cached `.machine` file lets a clone keep running offline until its
 `exp`, and the server never learns of it. Check machine files out with a bounded `ttl`
@@ -235,10 +236,28 @@ disk and not in any exception message or `ToString()`; the result prints its sou
 strength only. A slug is refused as the namespace (`InvalidFingerprintNamespaceException`):
 pass the account UUID, to `Detect` directly or through `client.DetectFingerprint(accountId)`.
 
+**9. Adopting detection on an installed base.** Nothing here changes a fingerprint that is
+already registered: the server stores the string exactly as before and `Compute` is unchanged.
+The one way to break an existing activation is to start sending a *different value* for a
+machine that is already activated: the server sees a new machine, takes a second seat, and
+`MACHINE_LIMIT_EXCEEDED` follows on a full license.
+
+1. **Existing installs keep their stored fingerprint.** Do not replace it with `Detect` output
+   on upgrade; persist the fingerprint you activated with and reuse it.
+2. **Use `Detect` for new activations only.**
+3. **If you must migrate an installed base** (for example to close the cloning hole for machines
+   already in the field), activate the new fingerprint first and delete the old machine after it
+   succeeds, so the license never drops to zero seats. That briefly needs one free seat: raise
+   the overage allowance or release a seat beforehand.
+4. The SDK never rewrites or silently upgrades a fingerprint, and `Detect` never reads a stored
+   one: the fingerprint is always your explicit input.
+
 Activation records `metadata.fingerprint` (`{"scheme", "source", "strength"}`) on the machine so
 the server can see how strong a fingerprint is. That key is **reserved**: the SDK refuses a
-request whose own metadata already contains it, and writes `{"scheme":"custom"}` for a string
-fingerprint. This is advisory: a patched client can send any string, and only a hardware-attested
+request whose own metadata already contains it (any value, `null` included; `Fingerprint` or a
+nested `fingerprint` key are not reserved), and writes `{"scheme":"custom"}` for a string
+fingerprint. That second part is a behaviour change from 2.3: the existing string overloads of
+`ActivateMachineAsync` and `ActivateMachineIdempotentAsync` now stamp it too. This is advisory: a patched client can send any string, and only a hardware-attested
 key (a separate, future option) closes that.
 
 `samples/HardwareFingerprint` prints `<fingerprint hex> <source label>` and nothing else.

@@ -23,7 +23,7 @@ public sealed partial class TamgaClient
     /// <returns>The detected fingerprint, its source and its strength.</returns>
     /// <exception cref="InvalidFingerprintNamespaceException"><see cref="TamgaClientOptions.AccountId"/> is not a lowercase hyphenated UUID.</exception>
     /// <exception cref="NoUsableFingerprintSourceException">No source produced a usable value.</exception>
-    /// <exception cref="ArgumentException">The pinned source list is invalid — see <see cref="HardwareFingerprintOptions.Sources"/>.</exception>
+    /// <exception cref="InvalidFingerprintOptionsException">The pinned source list is invalid — see <see cref="HardwareFingerprintOptions.Sources"/>.</exception>
     public HardwareFingerprint DetectFingerprint(HardwareFingerprintOptions? options = null) =>
         HardwareFingerprintDetection.Detect(Options.AccountId, options);
 
@@ -32,7 +32,7 @@ public sealed partial class TamgaClient
     /// <param name="options">Source pinning and the OS-install opt-in; <see langword="null"/> for the platform default.</param>
     /// <returns>The detected fingerprint, its source and its strength.</returns>
     /// <exception cref="NoUsableFingerprintSourceException">No source produced a usable value.</exception>
-    /// <exception cref="ArgumentException">The pinned source list is invalid — see <see cref="HardwareFingerprintOptions.Sources"/>.</exception>
+    /// <exception cref="InvalidFingerprintOptionsException">The pinned source list is invalid — see <see cref="HardwareFingerprintOptions.Sources"/>.</exception>
     public HardwareFingerprint DetectFingerprint(Guid accountId, HardwareFingerprintOptions? options = null) =>
         MachineFingerprint.Detect(accountId, options);
 

@@ -107,7 +107,7 @@ internal static class WindowsStructs
         private byte _element0;
     }
 
-    /// <summary>One adapter that passed the type and address filters. Holds the GUID name and the six address bytes, nothing else.</summary>
+    /// <summary>One adapter that passed the type and address filters (Ethernet or 802.11, a six-byte address that is neither all-zero nor broadcast). Holds the GUID name and the six address bytes, nothing else.</summary>
     internal readonly record struct Adapter(byte[] Name, byte[] Mac)
     {
         // The address identifies a machine, so it is not printable.
@@ -148,8 +148,18 @@ internal static class WindowsStructs
         return result;
     }
 
-    private static bool IsWiredOrWifi(in AdapterHead head) =>
-        head.IfType is IfTypeEthernet or IfTypeIeee80211 && head.PhysicalAddressLength == MacLength;
+    private static bool IsWiredOrWifi(in AdapterHead head)
+    {
+        if (head.IfType is not (IfTypeEthernet or IfTypeIeee80211) || head.PhysicalAddressLength != MacLength)
+        {
+            return false;
+        }
+
+        // The Linux exclusion applies here too: an all-zero or broadcast address identifies nothing.
+        ReadOnlySpan<byte> address = head.PhysicalAddress;
+        address = address[..MacLength];
+        return address.IndexOfAnyExcept((byte)0x00) >= 0 && address.IndexOfAnyExcept((byte)0xFF) >= 0;
+    }
 
     private static bool InBounds(long offset, int size, int bufferLength) =>
         offset >= 0 && size >= 0 && offset <= bufferLength - size;

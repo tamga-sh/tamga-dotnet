@@ -30,7 +30,7 @@ public static partial class MachineFingerprint
     /// <param name="options">Source pinning and the OS-install opt-in; <see langword="null"/> for the defaults.</param>
     /// <returns>The fingerprint with its source and strength.</returns>
     /// <exception cref="NoUsableFingerprintSourceException">Every source failed; <see cref="NoUsableFingerprintSourceException.Tried"/> says why, one reason per source.</exception>
-    /// <exception cref="ArgumentException">A pinned source list is empty, repeats a source, or pins <c>os-machine-id</c> without the opt-in.</exception>
+    /// <exception cref="InvalidFingerprintOptionsException">A pinned source list is empty, repeats a source, names an undefined source, or pins <c>os-machine-id</c> without the opt-in. Raised before any read.</exception>
     public static HardwareFingerprint Detect(Guid accountId, HardwareFingerprintOptions? options = null) =>
         HardwareFingerprintDetection.Detect(HardwareFingerprintHash.NamespaceOf(accountId), options);
 }

@@ -169,6 +169,21 @@ public class WindowsStructsTests
     }
 
     [Fact]
+    public void AnAllZeroOrBroadcastAddress_IsExcluded_LikeOnLinux()
+    {
+        var buffer = new AdapterBuffer()
+            .Add(6, "{ZERO}", new byte[6])
+            .Add(6, "{BCAST}", [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF])
+            .Add(6, "{GOOD}", MacB)
+            .Build();
+
+        var adapters = WindowsStructs.Adapters(buffer, Base);
+
+        Assert.Single(adapters);
+        Assert.Equal("{GOOD}"u8.ToArray(), adapters[0].Name);
+    }
+
+    [Fact]
     public void ANextPointerOutsideTheBuffer_EndsTheWalk_WithoutReadingOutOfBounds()
     {
         var buffer = new AdapterBuffer().Add(6, "{AAAA}", MacA).Add(6, "{BBBB}", MacB).Build();

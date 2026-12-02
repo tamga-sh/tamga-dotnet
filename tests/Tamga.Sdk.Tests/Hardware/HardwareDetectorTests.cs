@@ -124,30 +124,60 @@ public class HardwareDetectorTests
     [Fact]
     public void PinningAnOsInstallId_WithoutTheOptIn_IsAUsageError_NotASilentSkip()
     {
-        var ex = Assert.Throws<ArgumentException>(() => HardwareDetector.Detect(
+        var reader = Reader((HardwareFingerprintSource.OsMachineId, SourceRead.Ok("0123abcd")));
+
+        var ex = Assert.Throws<InvalidFingerprintOptionsException>(() => HardwareDetector.Detect(
             Namespace,
             new HardwareFingerprintOptions { Sources = [HardwareFingerprintSource.OsMachineId] },
             HardwarePlatform.Linux,
-            Reader()));
+            reader));
 
+        Assert.Equal("invalid-options", ex.Code);
         Assert.Contains("AllowOsInstallIds", ex.Message, StringComparison.Ordinal);
+        Assert.Empty(reader.Asked);
     }
 
     [Fact]
-    public void AnEmptyOrRepeatedOrUndefinedPin_IsAUsageError()
+    public void AnEmptyOrRepeatedOrUndefinedPin_IsInvalidOptions_BeforeAnyRead()
     {
-        Assert.Throws<ArgumentException>(() => HardwareDetector.Detect(
-            Namespace, new HardwareFingerprintOptions { Sources = [] }, HardwarePlatform.Linux, Reader()));
-        Assert.Throws<ArgumentException>(() => HardwareDetector.Detect(
+        var reader = Reader((HardwareFingerprintSource.BootDiskSerial, SourceRead.Ok("S1")));
+
+        foreach (var pin in new HardwareFingerprintSource[][]
+        {
+            [],
+            [HardwareFingerprintSource.PermanentMac, HardwareFingerprintSource.PermanentMac],
+            [HardwareFingerprintSource.BootDiskSerial, (HardwareFingerprintSource)99],
+        })
+        {
+            var ex = Assert.Throws<InvalidFingerprintOptionsException>(() => HardwareDetector.Detect(
+                Namespace, new HardwareFingerprintOptions { Sources = pin }, HardwarePlatform.Linux, reader));
+            Assert.Equal("invalid-options", ex.Code);
+        }
+
+        Assert.Empty(reader.Asked);
+    }
+
+    [Fact]
+    public void ABadNamespace_IsReportedBeforeABadPin()
+    {
+        Assert.Throws<InvalidFingerprintNamespaceException>(() => HardwareDetector.Detect(
+            "slug", new HardwareFingerprintOptions { Sources = [] }, HardwarePlatform.Linux, Reader()));
+    }
+
+    [Fact]
+    public void AValidLabelThatDoesNotExistOnThisPlatform_IsTried_NotAnOptionsError()
+    {
+        var reader = Reader();
+
+        var ex = Assert.Throws<NoUsableFingerprintSourceException>(() => HardwareDetector.Detect(
             Namespace,
-            new HardwareFingerprintOptions { Sources = [HardwareFingerprintSource.PermanentMac, HardwareFingerprintSource.PermanentMac] },
+            new HardwareFingerprintOptions { Sources = [HardwareFingerprintSource.PlatformUuid] },
             HardwarePlatform.Linux,
-            Reader()));
-        Assert.Throws<ArgumentOutOfRangeException>(() => HardwareDetector.Detect(
-            Namespace,
-            new HardwareFingerprintOptions { Sources = [(HardwareFingerprintSource)99] },
-            HardwarePlatform.Linux,
-            Reader()));
+            reader));
+
+        Assert.Equal([HardwareFingerprintSource.PlatformUuid], reader.Asked);
+        Assert.Equal(HardwareFingerprintUnavailableReason.NotOnThisPlatform, ex.Tried.Single().Reason);
+        Assert.Null(ex.Reason);
     }
 
     [Fact]
@@ -160,6 +190,7 @@ public class HardwareDetectorTests
 
         Assert.Empty(ex.Tried);
         Assert.Empty(reader.Asked);
+        Assert.Equal(HardwareFingerprintUnavailableReason.NotOnThisPlatform, ex.Reason);
         Assert.Contains("not-on-this-platform", ex.Message, StringComparison.Ordinal);
     }
 

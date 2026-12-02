@@ -74,9 +74,10 @@ catch (NoUsableFingerprintSourceException ex)
 
     return 1;
 }
-catch (ArgumentException ex)
+catch (HardwareFingerprintException ex)
 {
-    return Usage(ex.Message);
+    // invalid-options (a bad --sources list); the namespace was checked above.
+    return Usage($"{ex.Code}: {ex.Message}");
 }
 
 static int Usage(string problem)

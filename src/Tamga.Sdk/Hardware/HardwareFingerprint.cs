@@ -198,7 +198,7 @@ public sealed record HardwareFingerprint
 /// <summary>Base type of the client-side failures of hardware fingerprint detection. None carries a raw value read from the machine.</summary>
 public abstract class HardwareFingerprintException : Exception
 {
-    /// <summary>The stable, cross-SDK error code: <c>no-usable-source</c> or <c>invalid-namespace</c>.</summary>
+    /// <summary>The stable, cross-SDK error code: <c>no-usable-source</c>, <c>invalid-namespace</c> or <c>invalid-options</c>.</summary>
     public string Code { get; }
 
     /// <summary>Constructs the exception.</summary>
@@ -213,8 +213,16 @@ public sealed class NoUsableFingerprintSourceException : HardwareFingerprintExce
     internal NoUsableFingerprintSourceException(IReadOnlyList<HardwareFingerprintUnavailable> tried, string? hint)
         : base("no-usable-source", BuildMessage(tried, hint)) => Tried = tried;
 
-    /// <summary>Every source that was tried, in order, each with the reason it failed. Empty when the platform has no sources at all.</summary>
+    /// <summary>Every source that was tried, in the order tried, each with the reason it failed. Empty when nothing was tried because the platform has no hardware source.</summary>
     public IReadOnlyList<HardwareFingerprintUnavailable> Tried { get; }
+
+    /// <summary>
+    /// <see cref="HardwareFingerprintUnavailableReason.NotOnThisPlatform"/> when <see cref="Tried"/> is
+    /// empty (nothing exists to try on this platform); <see langword="null"/> otherwise, because each
+    /// entry of <see cref="Tried"/> then carries its own reason.
+    /// </summary>
+    public HardwareFingerprintUnavailableReason? Reason =>
+        Tried.Count == 0 ? HardwareFingerprintUnavailableReason.NotOnThisPlatform : null;
 
     private static string BuildMessage(IReadOnlyList<HardwareFingerprintUnavailable> tried, string? hint)
     {
@@ -231,6 +239,20 @@ public sealed class InvalidFingerprintNamespaceException : HardwareFingerprintEx
     /// <summary>Constructs the exception.</summary>
     internal InvalidFingerprintNamespaceException(string message)
         : base("invalid-namespace", message)
+    {
+    }
+}
+
+/// <summary>
+/// The options are invalid: a pinned source list that is empty, repeats a source, names an undefined
+/// source, or pins <c>os-machine-id</c> without <see cref="HardwareFingerprintOptions.AllowOsInstallIds"/>.
+/// Raised before any source is read; never a per-source reason.
+/// </summary>
+public sealed class InvalidFingerprintOptionsException : HardwareFingerprintException
+{
+    /// <summary>Constructs the exception.</summary>
+    internal InvalidFingerprintOptionsException(string message)
+        : base("invalid-options", message)
     {
     }
 }

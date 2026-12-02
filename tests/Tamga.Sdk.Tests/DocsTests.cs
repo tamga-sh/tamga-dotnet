@@ -25,7 +25,7 @@ public class DocsTests
     private static string XmlDoc() => File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Tamga.Sdk.xml"));
 
     [Fact]
-    public void TheReadme_HasTheMachineFingerprintsSection_WithAllEightTopics()
+    public void TheReadme_HasTheMachineFingerprintsSection_WithAllNineTopics()
     {
         var readme = Readme();
         var start = readme.IndexOf("### Machine fingerprints", StringComparison.Ordinal);
@@ -42,6 +42,7 @@ public class DocsTests
             "**6. Offline caveat.**",
             "**7. Detection blocks.**",
             "**8. Privacy.**",
+            "**9. Adopting detection on an installed base.**",
         })
         {
             Assert.Contains(topic, section);
@@ -56,6 +57,13 @@ public class DocsTests
         Assert.Contains("metadata.fingerprint", section);
         Assert.Contains("reserved", section);
         Assert.Contains("Task.Run", section);
+
+        // Installed-base rules (contract 9a).
+        Assert.Contains("Existing installs keep their stored fingerprint", section);
+        Assert.Contains("Use `Detect` for new activations only", section);
+        Assert.Contains("activate the new fingerprint first and delete the old machine", section);
+        Assert.Contains("never rewrites or silently upgrades a fingerprint", section);
+        Assert.Contains("may be selected", section);
     }
 
     [Fact]
