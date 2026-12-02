@@ -79,13 +79,6 @@ jobs:
           /p:ThresholdType=line
           /p:ThresholdStat=total
 
-      # Hardware fingerprint smoke (§7.2): detect twice through the example program. It either prints
-      # the same value both times or exits 1 with a reason per source; it never crashes. Runs on all
-      # three OSes (the Linux runner is unprivileged, so this is the non-root path).
-      - name: Hardware fingerprint smoke
-        shell: bash
-        run: scripts/hardware-fingerprint-smoke.sh dotnet run --no-build -c Release --project samples/HardwareFingerprint --
-
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@v7
         timeout-minutes: 10
@@ -102,6 +95,21 @@ jobs:
           # upload belongs to.
           slug: tamga-sh/tamga-dotnet
           fail_ci_if_error: false
+
+      # Hardware fingerprint smoke (§7.2), AFTER the coverage upload so a smoke failure cannot skip it: detect twice through the example program. It either prints
+      # the same value both times or exits 1 with a reason per source; it never crashes. Runs on all
+      # three OSes (the Linux runner is unprivileged, so this is the non-root path).
+      - name: Hardware fingerprint smoke
+        shell: bash
+        run: scripts/hardware-fingerprint-smoke.sh dotnet run --no-build -c Release --project samples/HardwareFingerprint --
+
+      # Binary API compatibility of the package against the last release, once (the packed assembly is the
+      # same on every OS). EnablePackageValidation fails the step on any removed or changed public API.
+      - name: Package validation against 2.3.1
+        if: matrix.os == 'ubuntu-latest'
+        run: >
+          dotnet pack src/Tamga.Sdk/Tamga.Sdk.csproj -c Release -o ./artifacts
+          /p:EnablePackageValidation=true /p:PackageValidationBaselineVersion=2.3.1
 
   # Trimming / Native AOT publish check for ONE target (ubuntu, net10.0, linux-x64). It publishes the
   # HardwareFingerprint example with PublishAot and TreatWarningsAsErrors, so a trim or AOT warning in
@@ -130,6 +138,11 @@ jobs:
           # Pinned, not a floating band: the ILCompiler bundled with SDKs before 10.0.14 carries
           # GHSA-p3jp-9v83-76w9 and NuGet audit refuses it. 10.0.404 is the SDK this job was verified with.
           dotnet-version: 10.0.404
+
+      # The AOT check project is not in Tamga.Sdk.sln (a PublishAot project would make every plain restore
+      # need the ILCompiler package), so it gets its own format check here.
+      - name: Format check (AOT project)
+        run: dotnet format tests/Tamga.Sdk.AotCheck/Tamga.Sdk.AotCheck.csproj --verify-no-changes
 
       - name: Publish (Native AOT)
         run: dotnet publish tests/Tamga.Sdk.AotCheck -c Release -r linux-x64 -o aot-out

@@ -195,6 +195,27 @@ public class WindowsStructsTests
     private static readonly byte[] MacB = [0x02, 0x11, 0x22, 0x33, 0x44, 0x55];
 
     [Fact]
+    public void TheAdapterHeadLayout_MatchesTheWindowsHeader_NotJustOurOwnStruct()
+    {
+        // IP_ADAPTER_ADDRESSES_LH from iptypes.h, field by field: the buffers the other tests build use
+        // OUR struct, so a wrong field order would pass them. These offsets come from the C header
+        // (64-bit: PhysicalAddress at 80, PhysicalAddressLength at 88, IfType at 100; 32-bit: 44, 52, 64).
+        var is64 = IntPtr.Size == 8;
+        int Offset(string field) => (int)Marshal.OffsetOf<WindowsStructs.AdapterHead>(field);
+
+        Assert.Equal(0, Offset(nameof(WindowsStructs.AdapterHead.Length)));
+        Assert.Equal(4, Offset(nameof(WindowsStructs.AdapterHead.IfIndex)));
+        Assert.Equal(8, Offset(nameof(WindowsStructs.AdapterHead.Next)));
+        Assert.Equal(is64 ? 16 : 12, Offset(nameof(WindowsStructs.AdapterHead.AdapterName)));
+        Assert.Equal(is64 ? 72 : 40, Offset(nameof(WindowsStructs.AdapterHead.FriendlyName)));
+        Assert.Equal(is64 ? 80 : 44, Offset(nameof(WindowsStructs.AdapterHead.PhysicalAddress)));
+        Assert.Equal(is64 ? 88 : 52, Offset(nameof(WindowsStructs.AdapterHead.PhysicalAddressLength)));
+        Assert.Equal(is64 ? 92 : 56, Offset(nameof(WindowsStructs.AdapterHead.Flags)));
+        Assert.Equal(is64 ? 96 : 60, Offset(nameof(WindowsStructs.AdapterHead.Mtu)));
+        Assert.Equal(is64 ? 100 : 64, Offset(nameof(WindowsStructs.AdapterHead.IfType)));
+    }
+
+    [Fact]
     public void EveryListedAdapter_IsReturned_WithItsNameTypeAndDeclaredAddress()
     {
         var buffer = new AdapterBuffer()

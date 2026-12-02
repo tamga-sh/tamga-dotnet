@@ -43,72 +43,80 @@ public sealed partial class TamgaClient
     /// scheme, source and strength under <c>metadata.fingerprint</c>.
     /// </summary>
     /// <remarks>
-    /// <c>metadata.fingerprint</c> is reserved: a request whose own metadata already holds that key is
-    /// refused before any network call. All other metadata keys pass through unchanged.
+    /// <para>
+    /// <c>metadata.fingerprint</c> is reserved: a request whose own metadata already holds that exact key
+    /// is refused before any network call (as a faulted task, like every other argument error here). All
+    /// other metadata keys pass through unchanged.
+    /// </para>
+    /// <para>
+    /// The fingerprint comes FIRST on purpose. A second positional parameter of a reference type next to
+    /// the existing <c>Scope?</c> overloads would make <c>ActivateMachineAsync(request, null)</c> ambiguous
+    /// (CS0121); with the fingerprint first, every call shape that compiled against 2.3.1 still does.
+    /// </para>
     /// </remarks>
-    /// <param name="request">The machine to create; its <c>Fingerprint</c> is <c>fingerprint.Value</c>.</param>
     /// <param name="fingerprint">The detected fingerprint.</param>
+    /// <param name="request">The machine to create; its <c>Fingerprint</c> is <c>fingerprint.Value</c>.</param>
     /// <param name="deleteOnOverLimit">See the string overload.</param>
     /// <param name="cancellationToken">Cancellation.</param>
     /// <exception cref="ArgumentException"><paramref name="request"/>'s fingerprint differs from the detected value, or its metadata holds the reserved key.</exception>
     public Task<(Machine Machine, ValidationResult Validation)> ActivateMachineAsync(
-        CreateMachineRequest request,
         HardwareFingerprint fingerprint,
+        CreateMachineRequest request,
         bool deleteOnOverLimit = true,
         CancellationToken cancellationToken = default) =>
-        ActivateMachineAsync(request, fingerprint, scope: null, deleteOnOverLimit, cancellationToken);
+        ActivateMachineAsync(fingerprint, request, scope: null, deleteOnOverLimit, cancellationToken);
 
     /// <summary>
-    /// As <see cref="ActivateMachineAsync(CreateMachineRequest, HardwareFingerprint, bool, CancellationToken)"/>,
+    /// As <see cref="ActivateMachineAsync(HardwareFingerprint, CreateMachineRequest, bool, CancellationToken)"/>,
     /// validating against <paramref name="scope"/> (merged with <see cref="TamgaClientOptions.ProductId"/>).
     /// </summary>
-    /// <param name="request">The machine to create; its <c>Fingerprint</c> is <c>fingerprint.Value</c>.</param>
     /// <param name="fingerprint">The detected fingerprint.</param>
+    /// <param name="request">The machine to create; its <c>Fingerprint</c> is <c>fingerprint.Value</c>.</param>
     /// <param name="scope">The validation scope.</param>
     /// <param name="deleteOnOverLimit">See the string overload.</param>
     /// <param name="cancellationToken">Cancellation.</param>
     /// <exception cref="ArgumentException"><paramref name="request"/>'s fingerprint differs from the detected value, or its metadata holds the reserved key.</exception>
-    public Task<(Machine Machine, ValidationResult Validation)> ActivateMachineAsync(
-        CreateMachineRequest request,
+    public async Task<(Machine Machine, ValidationResult Validation)> ActivateMachineAsync(
         HardwareFingerprint fingerprint,
+        CreateMachineRequest request,
         Scope? scope,
         bool deleteOnOverLimit = true,
         CancellationToken cancellationToken = default) =>
-        ActivateCoreAsync(FingerprintMetadata.ForDetected(request, fingerprint), scope, deleteOnOverLimit, cancellationToken);
+        await ActivateCoreAsync(FingerprintMetadata.ForDetected(request, fingerprint), scope, deleteOnOverLimit, cancellationToken).ConfigureAwait(false);
 
     /// <summary>
     /// As <see cref="ActivateMachineIdempotentAsync(CreateMachineRequest, bool, CancellationToken)"/>
     /// for a detected fingerprint; see
-    /// <see cref="ActivateMachineAsync(CreateMachineRequest, HardwareFingerprint, bool, CancellationToken)"/>
-    /// for how the request and its metadata are treated.
+    /// <see cref="ActivateMachineAsync(HardwareFingerprint, CreateMachineRequest, bool, CancellationToken)"/>
+    /// for how the request, its metadata and the argument order are treated.
     /// </summary>
-    /// <param name="request">The machine to create; its <c>Fingerprint</c> is <c>fingerprint.Value</c>.</param>
     /// <param name="fingerprint">The detected fingerprint.</param>
+    /// <param name="request">The machine to create; its <c>Fingerprint</c> is <c>fingerprint.Value</c>.</param>
     /// <param name="deleteOnOverLimit">See the string overload.</param>
     /// <param name="cancellationToken">Cancellation.</param>
     /// <exception cref="ArgumentException"><paramref name="request"/>'s fingerprint differs from the detected value, or its metadata holds the reserved key.</exception>
     public Task<MachineActivation> ActivateMachineIdempotentAsync(
-        CreateMachineRequest request,
         HardwareFingerprint fingerprint,
+        CreateMachineRequest request,
         bool deleteOnOverLimit = true,
         CancellationToken cancellationToken = default) =>
-        ActivateMachineIdempotentAsync(request, fingerprint, scope: null, deleteOnOverLimit, cancellationToken);
+        ActivateMachineIdempotentAsync(fingerprint, request, scope: null, deleteOnOverLimit, cancellationToken);
 
     /// <summary>
-    /// As <see cref="ActivateMachineIdempotentAsync(CreateMachineRequest, HardwareFingerprint, bool, CancellationToken)"/>,
+    /// As <see cref="ActivateMachineIdempotentAsync(HardwareFingerprint, CreateMachineRequest, bool, CancellationToken)"/>,
     /// validating against <paramref name="scope"/>.
     /// </summary>
-    /// <param name="request">The machine to create; its <c>Fingerprint</c> is <c>fingerprint.Value</c>.</param>
     /// <param name="fingerprint">The detected fingerprint.</param>
+    /// <param name="request">The machine to create; its <c>Fingerprint</c> is <c>fingerprint.Value</c>.</param>
     /// <param name="scope">The validation scope.</param>
     /// <param name="deleteOnOverLimit">See the string overload.</param>
     /// <param name="cancellationToken">Cancellation.</param>
     /// <exception cref="ArgumentException"><paramref name="request"/>'s fingerprint differs from the detected value, or its metadata holds the reserved key.</exception>
-    public Task<MachineActivation> ActivateMachineIdempotentAsync(
-        CreateMachineRequest request,
+    public async Task<MachineActivation> ActivateMachineIdempotentAsync(
         HardwareFingerprint fingerprint,
+        CreateMachineRequest request,
         Scope? scope,
         bool deleteOnOverLimit = true,
         CancellationToken cancellationToken = default) =>
-        ActivateIdempotentCoreAsync(FingerprintMetadata.ForDetected(request, fingerprint), scope, deleteOnOverLimit, cancellationToken);
+        await ActivateIdempotentCoreAsync(FingerprintMetadata.ForDetected(request, fingerprint), scope, deleteOnOverLimit, cancellationToken).ConfigureAwait(false);
 }

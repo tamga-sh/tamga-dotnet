@@ -44,20 +44,25 @@ internal static partial class WindowsNative
     private const int MaxAttempts = 4;
     private const int InitialReplyBytes = 4096;
 
-    // SAFETY (all imports below): signatures mirror the documented Win32 prototypes. Buffers are
+    // SAFETY (all imports below): the libraries are resolved from System32 only (never the application
+    // directory or PATH). Signatures mirror the documented Win32 prototypes. Buffers are
     // Span<byte> arguments that the generator pins for the call, always paired with their length;
     // handles are SafeFileHandle so they cannot leak; nothing is dereferenced on the managed side.
 
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [LibraryImport(Kernel32, EntryPoint = "GetSystemFirmwareTable", SetLastError = true)]
     private static partial uint GetSystemFirmwareTable(uint signature, uint tableId, Span<byte> buffer, uint size);
 
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [LibraryImport(Kernel32, EntryPoint = "CreateFileW", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
     private static partial SafeFileHandle CreateFile(string fileName, uint desiredAccess, uint shareMode, nint securityAttributes, uint creationDisposition, uint flags, nint template);
 
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [LibraryImport(Kernel32, EntryPoint = "DeviceIoControl", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool DeviceIoControl(SafeFileHandle device, uint code, ReadOnlySpan<byte> input, uint inputSize, Span<byte> output, uint outputSize, out uint returned, nint overlapped);
 
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [LibraryImport(IpHelper, EntryPoint = "GetAdaptersAddresses")]
     private static partial uint GetAdaptersAddresses(uint family, uint flags, nint reserved, Span<byte> buffer, ref uint size);
 

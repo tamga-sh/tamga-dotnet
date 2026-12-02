@@ -239,6 +239,28 @@ public sealed class LinuxHardwareReaderEdgeTests : IDisposable
 
     [UnixNonRootFact]
     [UnsupportedOSPlatform("windows")]
+    public void AnUnreadableDiskDevFile_IsPermissionDenied_NotMissing()
+    {
+        var disk = "sys/devices/pci0000:00/block/sda";
+        Directory.CreateDirectory(Path.Join(_root, disk));
+        var dev = Path.Join(_root, disk, "dev");
+        File.WriteAllText(dev, "8:0\n");
+        Directory.CreateDirectory(Path.Join(_root, "sys/dev/block"));
+        File.CreateSymbolicLink(Path.Join(_root, "sys/dev/block/8:0"), "../../devices/pci0000:00/block/sda");
+        Put("proc/self/mountinfo", "28 1 8:0 / / rw - ext4 /dev/sda rw\n"u8.ToArray());
+        File.SetUnixFileMode(dev, UnixFileMode.None);
+        try
+        {
+            Assert.Equal("reason:permission-denied", HardwareVectors.Describe(Read(HardwareFingerprintSource.BootDiskSerial)));
+        }
+        finally
+        {
+            File.SetUnixFileMode(dev, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        }
+    }
+
+    [UnixNonRootFact]
+    [UnsupportedOSPlatform("windows")]
     public void AnUnreadableSlavesDirectory_IsMissing_NotAnException()
     {
         Put("proc/self/mountinfo", "28 1 253:0 / / rw - ext4 /dev/mapper/x rw\n"u8.ToArray());

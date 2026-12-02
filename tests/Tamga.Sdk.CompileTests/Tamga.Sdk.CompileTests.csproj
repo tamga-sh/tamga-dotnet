@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    A compile-level test: it has nothing to run. CallShapes.cs holds every call shape a caller of the
+    activation methods can write (positional null, named arguments, the old and the new overloads), and the
+    test is that the project BUILDS. An overload added to TamgaClient that makes any of them ambiguous
+    (CS0121) or inapplicable fails `dotnet build Tamga.sln`, on every OS CI runs.
+  -->
+  <PropertyGroup>
+    <TargetFrameworks>net8.0;net10.0</TargetFrameworks>
+    <IsPackable>false</IsPackable>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <RootNamespace>Tamga.Sdk.CompileTests</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/Tamga.Sdk/Tamga.Sdk.csproj" />
+  </ItemGroup>
+
+</Project>

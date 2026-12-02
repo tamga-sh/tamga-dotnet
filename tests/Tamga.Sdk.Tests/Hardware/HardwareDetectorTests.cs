@@ -21,6 +21,9 @@ public class HardwareDetectorTests(ITestOutputHelper output)
     {
         public int Reads { get; private set; }
 
+        /// <summary>Reader keys read although the vector does not list them. Recorded, not asserted inline: the detector turns an exception from a reader into an io-error attempt, which would hide an inline assertion.</summary>
+        public List<string> Unlisted { get; } = [];
+
         public SourceRead Read(HardwareFingerprintSource source)
         {
             if (platform == HardwarePlatform.Windows && source == HardwareFingerprintSource.SmbiosSerial)
@@ -34,7 +37,12 @@ public class HardwareDetectorTests(ITestOutputHelper output)
         private SourceRead? ReadKey(string key)
         {
             Reads++;
-            Assert.True(readers.TryGetProperty(key, out var result), $"The mock reader '{key}' was read but the vector does not list it.");
+            if (!readers.TryGetProperty(key, out var result))
+            {
+                Unlisted.Add(key);
+                return SourceRead.Fail(HardwareFingerprintUnavailableReason.IoError);
+            }
+
             return HardwareVectors.ToRead(result);
         }
     }
@@ -57,6 +65,7 @@ public class HardwareDetectorTests(ITestOutputHelper output)
             Assert.Equal(fingerprint.GetString(), result.Value);
             Assert.Equal(expect.GetProperty("source").GetString(), result.SourceLabel);
             Assert.Equal(expect.GetProperty("strength").GetString(), result.StrengthLabel);
+            Assert.Empty(reader.Unlisted);
             return;
         }
 
@@ -87,6 +96,55 @@ public class HardwareDetectorTests(ITestOutputHelper output)
                 Assert.Fail($"Unknown expected error '{other}'.");
                 break;
         }
+
+        Assert.Empty(reader.Unlisted);
+    }
+
+    private sealed class ThrowingReader(Exception exception) : IHardwareSourceReader
+    {
+        public SourceRead Read(HardwareFingerprintSource source) => throw exception;
+    }
+
+    [Theory]
+    [InlineData(typeof(DllNotFoundException))]
+    [InlineData(typeof(EntryPointNotFoundException))]
+    [InlineData(typeof(InvalidOperationException))]
+    [InlineData(typeof(UnauthorizedAccessException))]
+    public void AReaderThatThrows_IsAnIoErrorAttempt_NeverItsMessage(Type exceptionType)
+    {
+        var thrown = (Exception)Activator.CreateInstance(exceptionType, "RAWSECRET-7Q3Z native detail")!;
+
+        var ex = Assert.Throws<NoUsableFingerprintSourceException>(() => HardwareDetector.Detect(
+            Namespace, null, HardwarePlatform.Linux, new ThrowingReader(thrown)));
+
+        Assert.Equal(
+            [
+                new HardwareFingerprintUnavailable(HardwareFingerprintSource.BootDiskSerial, HardwareFingerprintUnavailableReason.IoError),
+                new HardwareFingerprintUnavailable(HardwareFingerprintSource.PermanentMac, HardwareFingerprintUnavailableReason.IoError),
+            ],
+            ex.Tried);
+        Assert.DoesNotContain("RAWSECRET", ex.ToString(), StringComparison.Ordinal);
+        Assert.Null(ex.InnerException);
+    }
+
+    [Fact]
+    public void ARealSourceStillWins_AfterAnEarlierReaderThrew()
+    {
+        var reader = new FakeReader(new Dictionary<HardwareFingerprintSource, SourceRead>
+        {
+            [HardwareFingerprintSource.PermanentMac] = SourceRead.Ok("aa:bb:cc:dd:ee:ff"),
+        });
+        var throwing = new SwitchingReader(HardwareFingerprintSource.BootDiskSerial, new DllNotFoundException("nope"), reader);
+
+        var result = HardwareDetector.Detect(Namespace, null, HardwarePlatform.Linux, throwing);
+
+        Assert.Equal(HardwareFingerprintSource.PermanentMac, result.Source);
+    }
+
+    private sealed class SwitchingReader(HardwareFingerprintSource throwOn, Exception exception, IHardwareSourceReader inner) : IHardwareSourceReader
+    {
+        public SourceRead Read(HardwareFingerprintSource source) =>
+            source == throwOn ? throw exception : inner.Read(source);
     }
 
     [Fact]

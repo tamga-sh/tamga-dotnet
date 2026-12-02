@@ -135,12 +135,14 @@ public sealed partial class TamgaClient
     /// nothing is deleted or thrown and the caller must read <c>Validation</c>.
     /// </remarks>
     /// <exception cref="ActivationRejectedException">The verdict was not valid; the machine was deleted, or <see cref="ActivationRejectedException.RollbackException"/> says why not.</exception>
-    public Task<(Machine Machine, ValidationResult Validation)> ActivateMachineAsync(
+    public async Task<(Machine Machine, ValidationResult Validation)> ActivateMachineAsync(
         CreateMachineRequest request,
         Scope? scope,
         bool deleteOnOverLimit = true,
         CancellationToken cancellationToken = default) =>
-        ActivateCoreAsync(FingerprintMetadata.ForCustom(request), scope, deleteOnOverLimit, cancellationToken);
+        // async on purpose: a null request or a reserved metadata key faults the returned task, as every
+        // other failure of this method does, instead of throwing at the call site.
+        await ActivateCoreAsync(FingerprintMetadata.ForCustom(request), scope, deleteOnOverLimit, cancellationToken).ConfigureAwait(false);
 
     private async Task<(Machine Machine, ValidationResult Validation)> ActivateCoreAsync(
         CreateMachineRequest request,
@@ -625,12 +627,13 @@ public sealed partial class TamgaClient
     /// throwing <see cref="ActivationRejectedException"/>. A machine it merely adopted is never deleted.
     /// </summary>
     /// <exception cref="ActivationRejectedException">A created machine was rejected; <see cref="ActivationRejectedException.RollbackException"/> is set when the delete failed too.</exception>
-    public Task<MachineActivation> ActivateMachineIdempotentAsync(
+    public async Task<MachineActivation> ActivateMachineIdempotentAsync(
         CreateMachineRequest request,
         Scope? scope,
         bool deleteOnOverLimit = true,
         CancellationToken cancellationToken = default) =>
-        ActivateIdempotentCoreAsync(FingerprintMetadata.ForCustom(request), scope, deleteOnOverLimit, cancellationToken);
+        // async on purpose: see ActivateMachineAsync.
+        await ActivateIdempotentCoreAsync(FingerprintMetadata.ForCustom(request), scope, deleteOnOverLimit, cancellationToken).ConfigureAwait(false);
 
     private async Task<MachineActivation> ActivateIdempotentCoreAsync(
         CreateMachineRequest request,

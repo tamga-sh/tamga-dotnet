@@ -170,7 +170,6 @@ internal static class WindowsStructs
             }
 
             var next = head.Next;
-            head = default; // the stack copy held the address too
             if (next == 0)
             {
                 break;

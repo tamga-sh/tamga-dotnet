@@ -131,7 +131,7 @@ internal static class HardwareDetector
         foreach (var source in order)
         {
             var read = IsImplemented(platform, source)
-                ? reader.Read(source)
+                ? ReadGuarded(reader, source)
                 : SourceRead.Fail(HardwareFingerprintUnavailableReason.NotOnThisPlatform);
             if (read.IsUsable)
             {
@@ -143,6 +143,24 @@ internal static class HardwareDetector
 
         var hint = order.Count == 0 ? NoSourcesHint : allowOsInstall ? null : OsInstallHint;
         throw new NoUsableFingerprintSourceException(tried, hint);
+    }
+
+    /// <summary>
+    /// One source read, with anything a reader should never throw turned into an <c>io-error</c> attempt: a
+    /// missing native library, a missing entry point, or an unexpected exception from the OS layer. The
+    /// exception's message is dropped on purpose, so nothing it might carry can reach the result; the
+    /// attempt is still listed in <see cref="NoUsableFingerprintSourceException.Tried"/>, never swallowed.
+    /// </summary>
+    private static SourceRead ReadGuarded(IHardwareSourceReader reader, HardwareFingerprintSource source)
+    {
+        try
+        {
+            return reader.Read(source);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return SourceRead.Fail(HardwareFingerprintUnavailableReason.IoError);
+        }
     }
 
     private static List<HardwareFingerprintSource> ResolveOrder(HardwareFingerprintOptions? options, HardwarePlatform platform, bool allowOsInstall)

@@ -40,8 +40,10 @@ case "$rc1" in
     echo "smoke: usable source: ${out1#* }"
     ;;
   1)
-    if ! printf '%s\n' "$err1" | grep -Eq '^[a-z-]+(: [a-z-]+( \(os error [0-9]+\))?)?$'; then
-      echo "smoke: exit 1 without per-source reasons on stderr" >&2
+    # EVERY stderr line must be a reason line (and there must be at least one): a stray diagnostic or
+    # stack trace next to valid-looking lines must fail, not pass.
+    if [ -z "$err1" ] || printf '%s\n' "$err1" | grep -Evq '^[a-z-]+(: [a-z-]+( \(os error [0-9]+\))?)?$'; then
+      echo "smoke: exit 1 but stderr is not exactly one reason line per tried source" >&2
       exit 1
     fi
     if [ -n "$out1" ]; then

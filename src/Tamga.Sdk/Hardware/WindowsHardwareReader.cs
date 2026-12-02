@@ -109,9 +109,20 @@ internal sealed class WindowsHardwareReader : IHardwareSourceReader
     /// <c>missing</c>: never truncated, never an exception that carries the raw character.
     /// </summary>
     internal static SourceRead FromRegistryValue(object? value) =>
-        value is string text
-            ? HardwareValueRules.MachineId(HardwareValueRules.Utf8(text))
-            : SourceRead.Fail(HardwareFingerprintUnavailableReason.Missing);
+        value is string text ? MachineIdFromText(text) : SourceRead.Fail(HardwareFingerprintUnavailableReason.Missing);
+
+    private static SourceRead MachineIdFromText(string text)
+    {
+        var bytes = HardwareValueRules.Utf8(text);
+        try
+        {
+            return HardwareValueRules.MachineId(bytes);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(bytes);
+        }
+    }
 
     private static SourceRead ReadMachineGuid()
     {
@@ -120,7 +131,8 @@ internal sealed class WindowsHardwareReader : IHardwareSourceReader
             // Registry64 so a 32-bit process reads the same value as a 64-bit one.
             using var hive = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64);
             using var key = hive.OpenSubKey(CryptographyKey, writable: false);
-            return FromRegistryValue(key?.GetValue(MachineGuidValue));
+            // DoNotExpandEnvironmentNames: a value holding %NAME% is read as it is stored, never expanded from the process environment.
+            return FromRegistryValue(key?.GetValue(MachineGuidValue, null, RegistryValueOptions.DoNotExpandEnvironmentNames));
         }
         catch (Exception ex) when (ex is SecurityException or UnauthorizedAccessException)
         {

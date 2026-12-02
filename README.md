@@ -163,9 +163,10 @@ A machine's fingerprint decides which seat it takes. There are two ways to get o
 // Hardware: read from this machine, namespaced by your account UUID.
 HardwareFingerprint fingerprint = client.DetectFingerprint();   // or MachineFingerprint.Detect(accountId)
 
+// The fingerprint comes first, so that every existing ActivateMachineAsync call still compiles.
 var (machine, validation) = await client.ActivateMachineAsync(
-    new CreateMachineRequest { Fingerprint = fingerprint.Value, LicenseId = licenseId },
-    fingerprint);
+    fingerprint,
+    new CreateMachineRequest { Fingerprint = fingerprint.Value, LicenseId = licenseId });
 
 // Custom: you choose the components (containers, Kubernetes, CI, per-user licensing).
 string custom = MachineFingerprint.Compute(("deployment", deploymentId));
@@ -184,18 +185,21 @@ strong it is (`Strength`).
 
 | Source label | Strength | Windows | macOS | Linux |
 |---|---|---|---|---|
-| `smbios-system-uuid` | `hardware` | default | - | **only when pinned**; the kernel file is root-only |
-| `smbios-serial` | `hardware` | default (system, then baseboard serial) | default (`IOPlatformSerialNumber`) | only when pinned; root-only |
+| `smbios-system-uuid` | `hardware` | default | - | **only when pinned**; root-only on the VM checked (not on a GitHub runner) |
+| `smbios-serial` | `hardware` | default (system, then baseboard serial) | default (`IOPlatformSerialNumber`) | only when pinned; root-only on the machines checked |
 | `platform-uuid` | `hardware` | - | default (`IOPlatformUUID`) | - |
-| `boot-disk-serial` | `hardware` | default | - | default; readable by any user, but many VM disks have no serial |
+| `boot-disk-serial` | `hardware` | default | - | default; observed readable by an unprivileged user, but many VM disks have no serial |
 | `permanent-mac` | `hardware-weak` | default; virtual adapters (Hyper-V, VMware, TAP) report Ethernet and **may be selected** | - | default; changes with the NIC |
 | `os-machine-id` | `os-install` | opt-in (`MachineGuid`) | - | opt-in (`/etc/machine-id`) |
 
 The default order per platform is: Windows
 `smbios-system-uuid`, `smbios-serial`, `boot-disk-serial`, `permanent-mac`; macOS
 `platform-uuid`, `smbios-serial`; Linux `boot-disk-serial`, `permanent-mac`. The first
-usable source wins. None of these needs administrator rights or root, except the two
-Linux SMBIOS files. If no source is usable, `NoUsableFingerprintSourceException.Tried`
+usable source wins. The privileges each source needs are **research findings, not a guarantee**:
+they were checked on 2026-12-02 on one Ubuntu VMware VM (the Linux SMBIOS files were root-only and
+the virtual disk had no serial) and on GitHub-hosted runners (where the unprivileged Ubuntu runner
+could read the SMBIOS UUID but not the SMBIOS serial). Windows and macOS are designed not to need
+administrator rights or root; your machines may still differ, so test on yours. If no source is usable, `NoUsableFingerprintSourceException.Tried`
 lists every source with its reason (`not-on-this-platform`, `permission-denied`,
 `missing`, `placeholder` or `io-error`); there is never a silent fallback. On a platform with
 nothing to try, `Tried` is empty and `Reason` is `not-on-this-platform`.

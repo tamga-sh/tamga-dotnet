@@ -1,0 +1,83 @@
+using Tamga.Sdk;
+using Tamga.Sdk.Models;
+
+namespace Tamga.Sdk.CompileTests;
+
+/// <summary>
+/// Every way to call the activation methods that compiled against 2.3.1 must keep compiling, and every
+/// way to call the hardware-fingerprint overloads must compile too. Nothing here is ever executed.
+/// </summary>
+internal static class CallShapes
+{
+    /// <summary>The 2.3.1 shapes of ActivateMachineAsync, including every positional-null form.</summary>
+    internal static async Task ActivateMachine(TamgaClient client, CreateMachineRequest request, Scope scope, CancellationToken ct)
+    {
+        _ = await client.ActivateMachineAsync(request);
+        _ = await client.ActivateMachineAsync(request, false);
+        _ = await client.ActivateMachineAsync(request, deleteOnOverLimit: false);
+        _ = await client.ActivateMachineAsync(request, true, ct);
+        _ = await client.ActivateMachineAsync(request, cancellationToken: ct);
+        _ = await client.ActivateMachineAsync(request, null);
+        _ = await client.ActivateMachineAsync(request, null, false);
+        _ = await client.ActivateMachineAsync(request, null, false, ct);
+        _ = await client.ActivateMachineAsync(request, null, deleteOnOverLimit: false);
+        _ = await client.ActivateMachineAsync(request, scope: null);
+        _ = await client.ActivateMachineAsync(request, scope: null, deleteOnOverLimit: false, cancellationToken: ct);
+        _ = await client.ActivateMachineAsync(request, (Scope?)null);
+        _ = await client.ActivateMachineAsync(request, scope);
+        _ = await client.ActivateMachineAsync(request, scope, true, ct);
+        _ = await client.ActivateMachineAsync(request, scope, deleteOnOverLimit: false);
+        _ = await client.ActivateMachineAsync(request: request, scope: scope, deleteOnOverLimit: true, cancellationToken: ct);
+    }
+
+    /// <summary>The 2.3.1 shapes of ActivateMachineIdempotentAsync.</summary>
+    internal static async Task ActivateMachineIdempotent(TamgaClient client, CreateMachineRequest request, Scope scope, CancellationToken ct)
+    {
+        _ = await client.ActivateMachineIdempotentAsync(request);
+        _ = await client.ActivateMachineIdempotentAsync(request, false);
+        _ = await client.ActivateMachineIdempotentAsync(request, deleteOnOverLimit: false);
+        _ = await client.ActivateMachineIdempotentAsync(request, true, ct);
+        _ = await client.ActivateMachineIdempotentAsync(request, null);
+        _ = await client.ActivateMachineIdempotentAsync(request, null, false);
+        _ = await client.ActivateMachineIdempotentAsync(request, null, false, ct);
+        _ = await client.ActivateMachineIdempotentAsync(request, scope: null);
+        _ = await client.ActivateMachineIdempotentAsync(request, scope: null, deleteOnOverLimit: false, cancellationToken: ct);
+        _ = await client.ActivateMachineIdempotentAsync(request, (Scope?)null);
+        _ = await client.ActivateMachineIdempotentAsync(request, scope);
+        _ = await client.ActivateMachineIdempotentAsync(request, scope, true, ct);
+    }
+
+    /// <summary>The hardware-fingerprint overloads, in the shapes a caller can reasonably write.</summary>
+    internal static async Task ActivateWithAHardwareFingerprint(
+        TamgaClient client, HardwareFingerprint fingerprint, CreateMachineRequest request, Scope scope, CancellationToken ct)
+    {
+        _ = await client.ActivateMachineAsync(fingerprint, request);
+        _ = await client.ActivateMachineAsync(fingerprint, request, false);
+        _ = await client.ActivateMachineAsync(fingerprint, request, deleteOnOverLimit: false, cancellationToken: ct);
+        _ = await client.ActivateMachineAsync(fingerprint, request, null);
+        _ = await client.ActivateMachineAsync(fingerprint, request, null, false);
+        _ = await client.ActivateMachineAsync(fingerprint, request, scope: null);
+        _ = await client.ActivateMachineAsync(fingerprint, request, scope);
+        _ = await client.ActivateMachineAsync(fingerprint, request, scope, true, ct);
+
+        _ = await client.ActivateMachineIdempotentAsync(fingerprint, request);
+        _ = await client.ActivateMachineIdempotentAsync(fingerprint, request, false);
+        _ = await client.ActivateMachineIdempotentAsync(fingerprint, request, deleteOnOverLimit: false, cancellationToken: ct);
+        _ = await client.ActivateMachineIdempotentAsync(fingerprint, request, null);
+        _ = await client.ActivateMachineIdempotentAsync(fingerprint, request, scope: null);
+        _ = await client.ActivateMachineIdempotentAsync(fingerprint, request, scope, true, ct);
+    }
+
+    /// <summary>The detection entry points.</summary>
+    internal static void Detect(TamgaClient client, Guid account)
+    {
+        _ = client.DetectFingerprint();
+        _ = client.DetectFingerprint(null);
+        _ = client.DetectFingerprint(new HardwareFingerprintOptions { AllowOsInstallIds = true });
+        _ = client.DetectFingerprint(account);
+        _ = client.DetectFingerprint(account, null);
+        _ = MachineFingerprint.Detect(account);
+        _ = MachineFingerprint.Detect(account, null);
+        _ = MachineFingerprint.Detect(account, new HardwareFingerprintOptions { Sources = [HardwareFingerprintSource.BootDiskSerial] });
+    }
+}

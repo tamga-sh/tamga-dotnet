@@ -79,6 +79,14 @@ public class HardwareValueRulesTests
     }
 
     [Fact]
+    public void AnEmptyString_IsNotAPlaceholder_ItIsMissingBeforeTheGateIsReached()
+    {
+        Assert.False(HardwareValueRules.IsPlaceholderString(string.Empty));
+        Assert.False(HardwareValueRules.IsPlaceholderUuid(string.Empty));
+        Assert.Equal("reason:missing", HardwareVectors.Describe(HardwareValueRules.Serial(""u8)));
+    }
+
+    [Fact]
     public void ThePipeline_NormalisesThenGates()
     {
         Assert.Equal("value:aabbccdd-eeff-0011-2233-445566778899", HardwareVectors.Describe(HardwareValueRules.Uuid("AABBCCDD-EEFF-0011-2233-445566778899\n"u8)));

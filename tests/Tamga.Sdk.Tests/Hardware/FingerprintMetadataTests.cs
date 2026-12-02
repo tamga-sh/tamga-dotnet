@@ -181,7 +181,7 @@ public class FingerprintMetadataTests
         handler.Enqueue(HttpStatusCode.OK, ValidJson());
         var fingerprint = Detected();
 
-        await client.ActivateMachineAsync(new CreateMachineRequest { Fingerprint = fingerprint.Value, LicenseId = LicenseId }, fingerprint);
+        await client.ActivateMachineAsync(fingerprint, new CreateMachineRequest { Fingerprint = fingerprint.Value, LicenseId = LicenseId });
 
         var sent = SentMetadata(handler).GetProperty("fingerprint");
         Assert.Equal("tamga-hw-v1", sent.GetProperty("scheme").GetString());
@@ -203,16 +203,113 @@ public class FingerprintMetadataTests
     }
 
     [Fact]
-    public void TheReservedKey_IsRefusedBeforeAnyNetworkCall()
+    public async Task TheReservedKey_FaultsTheTask_BeforeAnyNetworkCall_NeverThrowingAtTheCallSite()
     {
         var (client, handler) = MakeClient();
         var metadata = new Dictionary<string, JsonElement> { ["fingerprint"] = JsonSerializer.SerializeToElement("mine") };
         var request = new CreateMachineRequest { Fingerprint = "fp", LicenseId = LicenseId, Metadata = metadata };
+        var detected = Detected();
+        var detectedRequest = request with { Fingerprint = detected.Value };
 
-        Assert.Throws<ArgumentException>(() => { _ = client.ActivateMachineAsync(request); });
-        Assert.Throws<ArgumentException>(() => { _ = client.ActivateMachineIdempotentAsync(request); });
+        // Obtaining the task must not throw; awaiting it does, as with every other failure of these methods.
+        var tasks = new Task[]
+        {
+            client.ActivateMachineAsync(request),
+            client.ActivateMachineIdempotentAsync(request),
+            client.ActivateMachineAsync(request, null),
+            client.ActivateMachineAsync(detected, detectedRequest),
+            client.ActivateMachineIdempotentAsync(detected, detectedRequest),
+        };
+
+        foreach (var task in tasks)
+        {
+            var ex = await Assert.ThrowsAsync<ArgumentException>(() => task);
+            Assert.Contains("'fingerprint'", ex.Message, StringComparison.Ordinal);
+        }
 
         Assert.Empty(handler.Requests);
+    }
+
+    [Fact]
+    public async Task ANullRequest_FaultsTheTask_RatherThanThrowingAtTheCallSite()
+    {
+        var (client, handler) = MakeClient();
+
+        var task = client.ActivateMachineAsync(null!);
+
+        await Assert.ThrowsAsync<ArgumentNullException>(() => task);
+        Assert.Empty(handler.Requests);
+    }
+
+    [Fact]
+    public async Task OnlyTheExactKeyIsReserved_ACaseInsensitiveDictionaryHoldingAnotherCasingIsNotRefused()
+    {
+        var (client, handler) = MakeClient();
+        var caller = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["Fingerprint"] = JsonSerializer.SerializeToElement("not the reserved key"),
+        };
+        handler.Enqueue(HttpStatusCode.OK, MachineJson(Guid.NewGuid()));
+        handler.Enqueue(HttpStatusCode.OK, ValidJson());
+
+        await client.ActivateMachineAsync(new CreateMachineRequest { Fingerprint = "deployment-7", LicenseId = LicenseId, Metadata = caller });
+
+        var sent = SentMetadata(handler);
+        Assert.Equal("not the reserved key", sent.GetProperty("Fingerprint").GetString());
+        Assert.Equal("custom", sent.GetProperty("fingerprint").GetProperty("scheme").GetString());
+        Assert.Equal(["Fingerprint"], caller.Keys);
+    }
+
+    [Fact]
+    public async Task ActivateMachineIdempotentAsync_OnTheCustomPath_SendsExactlyOneStamp()
+    {
+        var (client, handler) = MakeClient();
+        handler.Enqueue(HttpStatusCode.OK, MachineJson(Guid.NewGuid()));
+        handler.Enqueue(HttpStatusCode.OK, ValidJson());
+
+        var activation = await client.ActivateMachineIdempotentAsync(new CreateMachineRequest { Fingerprint = "deployment-7", LicenseId = LicenseId });
+
+        Assert.False(activation.AlreadyActivated);
+        var body = handler.Requests[0].Body!;
+        Assert.Equal(1, CountOccurrences(body, "\"fingerprint\":{"));
+        Assert.Equal(1, CountOccurrences(body, "\"scheme\":\"custom\""));
+        Assert.DoesNotContain("tamga-hw-v1", body, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ActivateMachineIdempotentAsync_OnTheAdoptPath_StampsOnlyTheCreateItAttempted()
+    {
+        var (client, handler) = MakeClient();
+        var existing = Guid.NewGuid();
+        var fingerprint = Detected();
+        var conflict = "{\"errors\":[{\"id\":\"1\",\"status\":\"409\",\"code\":\"FINGERPRINT_TAKEN\",\"title\":\"Conflict\",\"detail\":\"taken\",\"meta\":{\"machineId\":\"" + existing + "\"}}]}";
+        handler.Enqueue(HttpStatusCode.Conflict, conflict);                                                  // POST /machines
+        handler.Enqueue(HttpStatusCode.OK, $$"""{ "data": { "type": "machines", "id": "{{existing}}", "attributes": { "fingerprint": "{{fingerprint.Value}}" } } }""");
+        handler.Enqueue(HttpStatusCode.OK, ValidJson());                                                     // POST validate
+
+        var activation = await client.ActivateMachineIdempotentAsync(
+            fingerprint, new CreateMachineRequest { Fingerprint = fingerprint.Value, LicenseId = LicenseId });
+
+        Assert.True(activation.AlreadyActivated);
+        Assert.Equal(existing, activation.Machine.Id);
+        Assert.Equal(3, handler.Requests.Count);
+        // One create was attempted, and it carried exactly one stamp; the adopted machine is never re-stamped.
+        Assert.Equal(HttpMethod.Post, handler.Requests[0].Request.Method);
+        Assert.Equal(1, CountOccurrences(handler.Requests[0].Body!, "\"scheme\":\"tamga-hw-v1\""));
+        Assert.Equal(1, CountOccurrences(handler.Requests[0].Body!, "\"source\":\"boot-disk-serial\""));
+        Assert.All(handler.Requests.Skip(1), r => Assert.DoesNotContain("tamga-hw-v1", r.Body ?? string.Empty, StringComparison.Ordinal));
+        Assert.Equal(HttpMethod.Get, handler.Requests[1].Request.Method);
+    }
+
+    private static int CountOccurrences(string text, string needle)
+    {
+        var count = 0;
+        for (var at = text.IndexOf(needle, StringComparison.Ordinal); at >= 0; at = text.IndexOf(needle, at + needle.Length, StringComparison.Ordinal))
+        {
+            count++;
+        }
+
+        return count;
     }
 
     [Fact]
@@ -224,7 +321,7 @@ public class FingerprintMetadataTests
         var fingerprint = Detected(HardwareFingerprintSource.SmbiosSystemUuid);
 
         var activation = await client.ActivateMachineIdempotentAsync(
-            new CreateMachineRequest { Fingerprint = fingerprint.Value, LicenseId = LicenseId }, fingerprint);
+            fingerprint, new CreateMachineRequest { Fingerprint = fingerprint.Value, LicenseId = LicenseId });
 
         Assert.False(activation.AlreadyActivated);
         Assert.Equal("smbios-system-uuid", SentMetadata(handler).GetProperty("fingerprint").GetProperty("source").GetString());

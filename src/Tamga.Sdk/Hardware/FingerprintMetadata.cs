@@ -49,7 +49,10 @@ internal static class FingerprintMetadata
 
     private static Dictionary<string, JsonElement> Merge(Dictionary<string, JsonElement>? caller, JsonElement fingerprint)
     {
-        if (caller is not null && caller.ContainsKey(Key))
+        // Compared with StringComparer.Ordinal while iterating, never with the caller's own comparer: only
+        // the exact key `fingerprint` is reserved, so a dictionary built case-insensitively that holds
+        // `Fingerprint` is not refused.
+        if (caller is not null && caller.Keys.Any(static k => string.Equals(k, Key, StringComparison.Ordinal)))
         {
             throw new ArgumentException(
                 $"The metadata key '{Key}' is reserved: the SDK records the fingerprint's scheme, source and strength there. Use another key.",

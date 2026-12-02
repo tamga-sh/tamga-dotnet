@@ -55,29 +55,36 @@ internal static class HardwareValueRules
         }
 
         Span<char> result = stackalloc char[UuidTextLength];
-        for (var i = 0; i < UuidTextLength; i++)
+        try
         {
-            var b = text[i];
-            if (i is 8 or 13 or 18 or 23)
+            for (var i = 0; i < UuidTextLength; i++)
             {
-                if (b != (byte)'-')
+                var b = text[i];
+                if (i is 8 or 13 or 18 or 23)
+                {
+                    if (b != (byte)'-')
+                    {
+                        return null;
+                    }
+
+                    result[i] = '-';
+                }
+                else if (!TryLowerHexDigit(b, out var digit))
                 {
                     return null;
                 }
+                else
+                {
+                    result[i] = digit;
+                }
+            }
 
-                result[i] = '-';
-            }
-            else if (!TryLowerHexDigit(b, out var digit))
-            {
-                return null;
-            }
-            else
-            {
-                result[i] = digit;
-            }
+            return new string(result);
         }
-
-        return new string(result);
+        finally
+        {
+            result.Clear();
+        }
     }
 
     /// <summary>
@@ -101,20 +108,27 @@ internal static class HardwareValueRules
         }
 
         Span<char> result = stackalloc char[UuidTextLength];
-        var at = 0;
-        for (var i = 0; i < UuidByteLength; i++)
+        try
         {
-            if (i is 4 or 6 or 8 or 10)
+            var at = 0;
+            for (var i = 0; i < UuidByteLength; i++)
             {
-                result[at++] = '-';
+                if (i is 4 or 6 or 8 or 10)
+                {
+                    result[at++] = '-';
+                }
+
+                result[at++] = LowerHex[ordered[i] >> 4];
+                result[at++] = LowerHex[ordered[i] & 0xF];
             }
 
-            result[at++] = LowerHex[ordered[i] >> 4];
-            result[at++] = LowerHex[ordered[i] & 0xF];
+            return new string(result);
         }
-
-        ordered.Clear();
-        return new string(result);
+        finally
+        {
+            ordered.Clear();
+            result.Clear();
+        }
     }
 
     /// <summary>A serial: ASCII-trimmed, case preserved; empty or any byte outside <c>0x20-0x7E</c> is missing.</summary>
@@ -133,29 +147,36 @@ internal static class HardwareValueRules
         }
 
         Span<char> result = stackalloc char[MacTextLength];
-        for (var i = 0; i < MacTextLength; i++)
+        try
         {
-            var b = text[i];
-            if (i % 3 == 2)
+            for (var i = 0; i < MacTextLength; i++)
             {
-                if (b != (byte)':')
+                var b = text[i];
+                if (i % 3 == 2)
+                {
+                    if (b != (byte)':')
+                    {
+                        return null;
+                    }
+
+                    result[i] = ':';
+                }
+                else if (!TryLowerHexDigit(b, out var digit))
                 {
                     return null;
                 }
+                else
+                {
+                    result[i] = digit;
+                }
+            }
 
-                result[i] = ':';
-            }
-            else if (!TryLowerHexDigit(b, out var digit))
-            {
-                return null;
-            }
-            else
-            {
-                result[i] = digit;
-            }
+            return new string(result);
         }
-
-        return new string(result);
+        finally
+        {
+            result.Clear();
+        }
     }
 
     /// <summary>Exactly six bytes as <c>aa:bb:cc:dd:ee:ff</c>.</summary>
@@ -167,18 +188,25 @@ internal static class HardwareValueRules
         }
 
         Span<char> result = stackalloc char[MacTextLength];
-        for (var i = 0; i < MacByteLength; i++)
+        try
         {
-            var at = i * 3;
-            result[at] = LowerHex[raw[i] >> 4];
-            result[at + 1] = LowerHex[raw[i] & 0xF];
-            if (i < MacByteLength - 1)
+            for (var i = 0; i < MacByteLength; i++)
             {
-                result[at + 2] = ':';
+                var at = i * 3;
+                result[at] = LowerHex[raw[i] >> 4];
+                result[at + 1] = LowerHex[raw[i] & 0xF];
+                if (i < MacByteLength - 1)
+                {
+                    result[at + 2] = ':';
+                }
             }
-        }
 
-        return new string(result);
+            return new string(result);
+        }
+        finally
+        {
+            result.Clear();
+        }
     }
 
     // ---- placeholder gate ----
@@ -258,18 +286,25 @@ internal static class HardwareValueRules
         }
 
         Span<char> result = raw.Length <= 256 ? stackalloc char[raw.Length] : new char[raw.Length];
-        for (var i = 0; i < raw.Length; i++)
+        try
         {
-            var b = raw[i];
-            if (b is < MinPrintable or > MaxPrintable)
+            for (var i = 0; i < raw.Length; i++)
             {
-                return null;
+                var b = raw[i];
+                if (b is < MinPrintable or > MaxPrintable)
+                {
+                    return null;
+                }
+
+                result[i] = lowercase && b is >= (byte)'A' and <= (byte)'Z' ? (char)(b + 32) : (char)b;
             }
 
-            result[i] = lowercase && b is >= (byte)'A' and <= (byte)'Z' ? (char)(b + 32) : (char)b;
+            return new string(result);
         }
-
-        return new string(result);
+        finally
+        {
+            result.Clear();
+        }
     }
 
     private static bool TryLowerHexDigit(byte b, out char digit)
