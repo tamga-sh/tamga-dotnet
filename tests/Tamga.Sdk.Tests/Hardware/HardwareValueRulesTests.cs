@@ -79,6 +79,17 @@ public class HardwareValueRulesTests
     }
 
     [Fact]
+    public void TheScratchBufferWipe_ZeroesWhatItIsGiven()
+    {
+        var chars = "RAW-SECRET-VALUE".ToCharArray();
+
+        HardwareValueRules.Wipe(chars);
+
+        Assert.All(chars, c => Assert.Equal('\0', c));
+        HardwareValueRules.Wipe([]);
+    }
+
+    [Fact]
     public void AnEmptyString_IsNotAPlaceholder_ItIsMissingBeforeTheGateIsReached()
     {
         Assert.False(HardwareValueRules.IsPlaceholderString(string.Empty));

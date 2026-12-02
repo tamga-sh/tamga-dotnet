@@ -272,7 +272,7 @@ key (a separate, future option) closes that.
 `ActivateMachineIdempotentAsync` that compiled against 2.3.1 still compiles, with one exception: passing
 `null` for BOTH the request and the second argument, such as `client.ActivateMachineAsync(null!, null)`
 (typically a null-guard test), is ambiguous (CS0121), because `null` now also converts to the new
-`HardwareFingerprint` first parameter. Passing `null` for the request is ambiguous: cast it, for example
+`HardwareFingerprint` first parameter. Cast the request to keep such a call compiling, for example
 `(CreateMachineRequest)null!`.
 
 ### Reads
