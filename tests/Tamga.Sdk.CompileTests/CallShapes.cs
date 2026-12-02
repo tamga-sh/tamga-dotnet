@@ -7,6 +7,14 @@ namespace Tamga.Sdk.CompileTests;
 /// Every way to call the activation methods that compiled against 2.3.1 must keep compiling, and every
 /// way to call the hardware-fingerprint overloads must compile too. Nothing here is ever executed.
 /// </summary>
+/// <remarks>
+/// ONE documented known difference is deliberately NOT here: the double-null shapes
+/// <c>ActivateMachineAsync(null!, null)</c>, <c>(null!, null, false)</c> and
+/// <c>ActivateMachineIdempotentAsync(null!, null)</c> compiled against 2.3.1 and are ambiguous (CS0121) now,
+/// because <c>null</c> converts to both <c>HardwareFingerprint</c> and <c>CreateMachineRequest</c>. Cast the
+/// request: <c>(CreateMachineRequest)null!</c>. The exact diagnostic is pinned by
+/// <c>CallShapeDiagnosticsTests</c> in the main test project (it needs Roslyn, which this project avoids).
+/// </remarks>
 internal static class CallShapes
 {
     /// <summary>The 2.3.1 shapes of ActivateMachineAsync, including every positional-null form.</summary>

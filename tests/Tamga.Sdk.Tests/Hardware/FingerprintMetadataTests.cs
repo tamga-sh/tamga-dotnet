@@ -231,6 +231,32 @@ public class FingerprintMetadataTests
     }
 
     [Fact]
+    public async Task ANullFingerprint_FaultsAsArgumentNull_NeverANullReference()
+    {
+        var (client, handler) = MakeClient();
+        var request = new CreateMachineRequest { Fingerprint = "x", LicenseId = LicenseId };
+
+        var ex = Assert.Throws<ArgumentNullException>(() => FingerprintMetadata.ForDetected(request, null!));
+        Assert.Equal("fingerprint", ex.ParamName);
+
+        var task = client.ActivateMachineAsync((HardwareFingerprint)null!, request);
+        var faulted = await Assert.ThrowsAsync<ArgumentNullException>(() => task);
+        Assert.Equal("fingerprint", faulted.ParamName);
+        Assert.Empty(handler.Requests);
+    }
+
+    [Fact]
+    public void TheFingerprintValue_IsComparedOrdinally_AnUppercaseVariantIsRefused()
+    {
+        var fingerprint = new HardwareFingerprint("ab" + new string('c', 62), HardwareFingerprintSource.BootDiskSerial);
+        var uppercase = new CreateMachineRequest { Fingerprint = fingerprint.Value.ToUpperInvariant(), LicenseId = LicenseId };
+
+        Assert.NotEqual(fingerprint.Value, uppercase.Fingerprint);
+        Assert.Throws<ArgumentException>(() => FingerprintMetadata.ForDetected(uppercase, fingerprint));
+        _ = FingerprintMetadata.ForDetected(uppercase with { Fingerprint = fingerprint.Value }, fingerprint);
+    }
+
+    [Fact]
     public async Task ANullRequest_FaultsTheTask_RatherThanThrowingAtTheCallSite()
     {
         var (client, handler) = MakeClient();

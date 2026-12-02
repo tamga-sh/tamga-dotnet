@@ -268,6 +268,13 @@ key (a separate, future option) closes that.
 
 `samples/HardwareFingerprint` prints `<fingerprint hex> <source label>` and nothing else.
 
+**Migration note (2.4.0).** Every call shape of `ActivateMachineAsync` and
+`ActivateMachineIdempotentAsync` that compiled against 2.3.1 still compiles, with one exception: passing
+`null` for BOTH the request and the second argument, such as `client.ActivateMachineAsync(null!, null)`
+(typically a null-guard test), is ambiguous (CS0121), because `null` now also converts to the new
+`HardwareFingerprint` first parameter. Passing `null` for the request is ambiguous: cast it, for example
+`(CreateMachineRequest)null!`.
+
 ### Reads
 
 | Call | Route |

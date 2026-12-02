@@ -64,6 +64,7 @@ public class DocsTests
         Assert.Contains("activate the new fingerprint first and delete the old machine", section);
         Assert.Contains("never rewrites or silently upgrades a fingerprint", section);
         Assert.Contains("may be selected", section);
+        Assert.Contains("(CreateMachineRequest)null!", Readme());
     }
 
     [Fact]

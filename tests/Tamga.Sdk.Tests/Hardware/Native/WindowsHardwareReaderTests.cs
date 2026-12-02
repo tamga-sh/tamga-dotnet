@@ -143,6 +143,27 @@ public class WindowsHardwareReaderTests
 
     [Fact]
     [SupportedOSPlatform("windows")]
+    public void TheUtf8CopyOfARegistryValue_IsWipedAfterTheRule_OnSuccessAndOnFailure()
+    {
+        byte[]? live = null;
+        byte[]? snapshot = null;
+        void Observe(byte[] bytes)
+        {
+            live = bytes;
+            snapshot = bytes.ToArray();
+        }
+
+        Assert.Equal("value:6a1b2c3d", HardwareVectors.Describe(WindowsHardwareReader.FromRegistryValue("6A1B2C3D", Observe)));
+        Assert.Contains(snapshot!, b => b != 0);
+        Assert.All(live!, b => Assert.Equal(0, b));
+
+        Assert.Equal("reason:missing", HardwareVectors.Describe(WindowsHardwareReader.FromRegistryValue("6A1B\u00E92C3D", Observe)));
+        Assert.Contains(snapshot!, b => b != 0);
+        Assert.All(live!, b => Assert.Equal(0, b));
+    }
+
+    [Fact]
+    [SupportedOSPlatform("windows")]
     public void TheSerialChain_TakesTheSystemSerial_ThenTheBoard_AndReportsTheSystemReasonWhenNeitherIsUsable()
     {
         var usable = SourceRead.Ok("BOARD");
@@ -152,5 +173,52 @@ public class WindowsHardwareReaderTests
         Assert.Equal("value:SYS", HardwareVectors.Describe(WindowsHardwareReader.SerialChain(new SmbiosFields(missing, SourceRead.Ok("SYS"), usable))));
         Assert.Equal("value:BOARD", HardwareVectors.Describe(WindowsHardwareReader.SerialChain(new SmbiosFields(missing, placeholder, usable))));
         Assert.Equal("reason:placeholder", HardwareVectors.Describe(WindowsHardwareReader.SerialChain(new SmbiosFields(missing, placeholder, missing))));
+    }
+
+    [WindowsOnlyFact]
+    public void ADeviceThatOpensButIsNotAVolume_FailsTheDiskExtentsCallWithAMappedReason()
+    {
+        // \\.\NUL opens with access 0 but answers no volume ioctl: the call fails after the open, which is
+        // the failure path a missing drive (a failed open) never reaches.
+        Assert.False(WindowsNative.TryGetBootDiskSerial("NUL", out var serial, out var failure));
+
+        Assert.Null(serial);
+        Assert.NotEqual(HardwareFingerprintUnavailableReason.NotOnThisPlatform, failure.Reason);
+        Assert.Equal(failure.Reason == HardwareFingerprintUnavailableReason.IoError, failure.OsErrorCode is not null);
+    }
+
+    [WindowsOnlyFact]
+    public void APhysicalDriveAsTheVolume_IsRefusedOrUnsupported_NeverAnException()
+    {
+        var ok = WindowsNative.TryGetBootDiskSerial("PhysicalDrive0", out var serial, out var failure);
+
+        Assert.Equal(ok, serial is not null);
+        if (!ok)
+        {
+            Assert.True(
+                failure.Reason is HardwareFingerprintUnavailableReason.PermissionDenied or HardwareFingerprintUnavailableReason.IoError or HardwareFingerprintUnavailableReason.Missing,
+                HardwareFingerprintWire.Label(failure.Reason));
+        }
+    }
+
+    [WindowsOnlyFact]
+    public void TheSmbiosTable_IsReadAndDecodedToThreeResults()
+    {
+        var ok = WindowsNative.TryGetSmbiosTable(out var table, out var failure);
+
+        Assert.Equal(ok, table is not null);
+        if (ok)
+        {
+            Assert.True(table!.Length > 8);
+            var fields = SmbiosParser.ParseRaw(table);
+            // Each field is a usable value or an explained reason; the raw table is never printed.
+            Assert.All(
+                new[] { fields.SystemUuid, fields.SystemSerial, fields.BoardSerial },
+                read => Assert.True(read.IsUsable || read.Reason is HardwareFingerprintUnavailableReason.Missing or HardwareFingerprintUnavailableReason.Placeholder));
+        }
+        else
+        {
+            Assert.NotEqual(HardwareFingerprintUnavailableReason.NotOnThisPlatform, failure.Reason);
+        }
     }
 }

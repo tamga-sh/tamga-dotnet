@@ -297,6 +297,70 @@ public sealed class LinuxHardwareReaderEdgeTests : IDisposable
         }
     }
 
+    private (LinuxHardwareReader Reader, List<(byte[] Live, byte[] Snapshot)> Buffers) ObservedReader()
+    {
+        var buffers = new List<(byte[] Live, byte[] Snapshot)>();
+        return (new LinuxHardwareReader(_root, live => buffers.Add((live, live.ToArray()))), buffers);
+    }
+
+    [Fact]
+    public void EveryRawBufferOfTheFileSources_IsWipedAfterTheRead_OnSuccessAndOnFailure()
+    {
+        Put("etc/machine-id", "6a1b2c3d4e5f60718293a4b5c6d7e8f9\n"u8.ToArray());
+        Put("sys/class/dmi/id/product_uuid", "4c4c4544-0042-3510-8039-b7c04f594d32\n"u8.ToArray());
+        Put("sys/class/dmi/id/product_serial", "RAW-SERIAL-ONE\n"u8.ToArray());
+        Put("sys/class/dmi/id/board_serial", "To be filled by O.E.M.\n"u8.ToArray());
+        var (reader, buffers) = ObservedReader();
+
+        Assert.StartsWith("value:", HardwareVectors.Describe(reader.Read(HardwareFingerprintSource.OsMachineId)));
+        Assert.StartsWith("value:", HardwareVectors.Describe(reader.Read(HardwareFingerprintSource.SmbiosSystemUuid)));
+        Assert.StartsWith("value:", HardwareVectors.Describe(reader.Read(HardwareFingerprintSource.SmbiosSerial)));
+
+        // A failing pipeline (placeholder, malformed UUID) wipes too.
+        Put("sys/class/dmi/id/product_uuid", "00000000-0000-0000-0000-000000000000\n"u8.ToArray());
+        Put("etc/machine-id", "none\n"u8.ToArray());
+        Assert.Equal("reason:placeholder", HardwareVectors.Describe(reader.Read(HardwareFingerprintSource.SmbiosSystemUuid)));
+        Assert.Equal("reason:placeholder", HardwareVectors.Describe(reader.Read(HardwareFingerprintSource.OsMachineId)));
+
+        Assert.True(buffers.Count >= 5, $"only {buffers.Count} buffers were observed");
+        Assert.All(buffers, b =>
+        {
+            Assert.Contains(b.Snapshot, x => x != 0); // it held real bytes when it was read
+            Assert.All(b.Live, x => Assert.Equal(0, x)); // and none survives the read
+        });
+    }
+
+    [UnixOnlyFact]
+    public void EveryRawBufferOfTheDiskAndMacSources_IsWipedAfterTheRead()
+    {
+        var disk = "sys/devices/pci0000:00/block/sda";
+        Directory.CreateDirectory(Path.Join(_root, disk));
+        File.WriteAllText(Path.Join(_root, disk, "dev"), "8:0\n");
+        Directory.CreateDirectory(Path.Join(_root, "sys/dev/block"));
+        File.CreateSymbolicLink(Path.Join(_root, "sys/dev/block/8:0"), "../../devices/pci0000:00/block/sda");
+        Put("proc/self/mountinfo", "28 1 8:0 / / rw - ext4 /dev/sda rw\n"u8.ToArray());
+        Put("run/udev/data/b8:0", "E:ID_SERIAL_SHORT=DISK-SERIAL-1\n"u8.ToArray());
+        var net = "sys/devices/pci0000:00/0000:00:03.0/net/eth0";
+        Directory.CreateDirectory(Path.Join(_root, "sys/devices/pci0000:00/0000:00:03.0/bus"));
+        Put($"{net}/addr_assign_type", "0\n"u8.ToArray());
+        Put($"{net}/address", "52:54:00:12:34:56\n"u8.ToArray());
+        Directory.CreateDirectory(Path.Join(_root, "sys/class/net"));
+        File.CreateSymbolicLink(Path.Join(_root, "sys/class/net/eth0"), "../../devices/pci0000:00/0000:00:03.0/net/eth0");
+        File.CreateSymbolicLink(Path.Join(_root, net, "device"), "../..");
+        File.CreateSymbolicLink(Path.Join(_root, "sys/devices/pci0000:00/0000:00:03.0/subsystem"), "../../../bus/pci");
+        var (reader, buffers) = ObservedReader();
+
+        Assert.Equal("value:DISK-SERIAL-1", HardwareVectors.Describe(reader.Read(HardwareFingerprintSource.BootDiskSerial)));
+        Assert.Equal("value:52:54:00:12:34:56", HardwareVectors.Describe(reader.Read(HardwareFingerprintSource.PermanentMac)));
+
+        Assert.True(buffers.Count >= 5, $"only {buffers.Count} buffers were observed");
+        Assert.All(buffers, b =>
+        {
+            Assert.Contains(b.Snapshot, x => x != 0);
+            Assert.All(b.Live, x => Assert.Equal(0, x));
+        });
+    }
+
     [Fact]
     public void ASourceTheLinuxReaderDoesNotHave_IsNotOnThisPlatform() =>
         Assert.Equal("reason:not-on-this-platform", HardwareVectors.Describe(Read(HardwareFingerprintSource.PlatformUuid)));

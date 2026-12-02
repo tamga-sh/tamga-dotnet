@@ -39,13 +39,12 @@ internal static class MountInfo
     private static bool TryGetField(ReadOnlySpan<byte> line, int index, out ReadOnlySpan<byte> field)
     {
         field = default;
-        for (var i = 0; i <= index; i++)
+        for (var i = 0; ; i++)
         {
             var space = line.IndexOf((byte)' ');
-            var current = space < 0 ? line : line[..space];
             if (i == index)
             {
-                field = current;
+                field = space < 0 ? line : line[..space];
                 return true;
             }
 
@@ -56,8 +55,6 @@ internal static class MountInfo
 
             line = line[(space + 1)..];
         }
-
-        return false;
     }
 
     /// <summary><c>digits:digits</c>, ASCII digits only, each part 1 to 10 long.</summary>

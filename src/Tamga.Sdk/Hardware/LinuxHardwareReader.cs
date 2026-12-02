@@ -7,9 +7,10 @@ namespace Tamga.Sdk;
 /// <c>/etc</c> and <c>/var</c>, so a test points it at a fake tree. No process, no shell, no
 /// <c>udevadm</c> or <c>lsblk</c>. Every read failure maps to exactly one reason: a path that does not
 /// exist is <c>missing</c>, an access refusal is <c>permission-denied</c>, anything else is
-/// <c>io-error</c>.
+/// <c>io-error</c>. <paramref name="rawBufferObserver"/> is a test seam: it is handed every raw buffer read,
+/// so a test can prove each one is wiped afterwards.
 /// </summary>
-internal sealed class LinuxHardwareReader(string root) : IHardwareSourceReader
+internal sealed class LinuxHardwareReader(string root, Action<byte[]>? rawBufferObserver = null) : IHardwareSourceReader
 {
     /// <summary>More hops than this (a partition-to-parent or dm/md-to-slave move is one hop) is a loop or an absurd stack: an io-error.</summary>
     private const int MaxChainHops = 32;
@@ -28,7 +29,7 @@ internal sealed class LinuxHardwareReader(string root) : IHardwareSourceReader
 
     /// <summary>The reader for the running system.</summary>
     internal LinuxHardwareReader()
-        : this("/")
+        : this("/", null)
     {
     }
 
@@ -91,7 +92,7 @@ internal sealed class LinuxHardwareReader(string root) : IHardwareSourceReader
 
     private SourceRead ReadBootDiskSerial()
     {
-        var mountInfo = FileRead.Read(Path.Join(root, "proc/self/mountinfo"), MountInfoMaxBytes);
+        var mountInfo = FileRead.Read(Path.Join(root, "proc/self/mountinfo"), MountInfoMaxBytes, rawBufferObserver);
         string? device;
         try
         {
@@ -341,7 +342,7 @@ internal sealed class LinuxHardwareReader(string root) : IHardwareSourceReader
         }
     }
 
-    private static bool IsPermanentAddress(string directory)
+    private bool IsPermanentAddress(string directory)
     {
         var file = ReadIn(directory, "addr_assign_type");
         try
@@ -379,9 +380,9 @@ internal sealed class LinuxHardwareReader(string root) : IHardwareSourceReader
 
     private static SourceRead Missing() => SourceRead.Fail(HardwareFingerprintUnavailableReason.Missing);
 
-    private FileRead ReadFile(string relative) => FileRead.Read(Path.Join(root, relative), MaxFileBytes);
+    private FileRead ReadFile(string relative) => FileRead.Read(Path.Join(root, relative), MaxFileBytes, rawBufferObserver);
 
-    private static FileRead ReadIn(string directory, string name) => FileRead.Read(Path.Join(directory, name), MaxFileBytes);
+    private FileRead ReadIn(string directory, string name) => FileRead.Read(Path.Join(directory, name), MaxFileBytes, rawBufferObserver);
 
     /// <summary>The outcome of reading one file: its bytes, or why not.</summary>
     private readonly struct FileRead
@@ -407,12 +408,17 @@ internal sealed class LinuxHardwareReader(string root) : IHardwareSourceReader
             }
         }
 
-        internal static FileRead Read(string path, int maxBytes)
+        internal static FileRead Read(string path, int maxBytes, Action<byte[]>? observer)
         {
             try
             {
                 using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1, FileOptions.None);
                 var bytes = ReadToEnd(stream, maxBytes);
+                if (bytes is not null)
+                {
+                    observer?.Invoke(bytes);
+                }
+
                 return bytes is null
                     ? new FileRead(null, SourceRead.Fail(HardwareFingerprintUnavailableReason.IoError), isAbsent: false)
                     : new FileRead(bytes, default, isAbsent: false);

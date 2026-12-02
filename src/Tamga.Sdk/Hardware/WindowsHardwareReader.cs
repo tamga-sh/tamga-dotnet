@@ -108,12 +108,13 @@ internal sealed class WindowsHardwareReader : IHardwareSourceReader
     /// a NUL, a control character or a non-ASCII character (a lone surrogate included), is
     /// <c>missing</c>: never truncated, never an exception that carries the raw character.
     /// </summary>
-    internal static SourceRead FromRegistryValue(object? value) =>
-        value is string text ? MachineIdFromText(text) : SourceRead.Fail(HardwareFingerprintUnavailableReason.Missing);
+    internal static SourceRead FromRegistryValue(object? value, Action<byte[]>? rawBufferObserver = null) =>
+        value is string text ? MachineIdFromText(text, rawBufferObserver) : SourceRead.Fail(HardwareFingerprintUnavailableReason.Missing);
 
-    private static SourceRead MachineIdFromText(string text)
+    private static SourceRead MachineIdFromText(string text, Action<byte[]>? rawBufferObserver)
     {
         var bytes = HardwareValueRules.Utf8(text);
+        rawBufferObserver?.Invoke(bytes);
         try
         {
             return HardwareValueRules.MachineId(bytes);

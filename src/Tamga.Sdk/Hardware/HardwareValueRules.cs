@@ -1,3 +1,5 @@
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 
 namespace Tamga.Sdk;
@@ -83,7 +85,7 @@ internal static class HardwareValueRules
         }
         finally
         {
-            result.Clear();
+            Wipe(result);
         }
     }
 
@@ -126,8 +128,8 @@ internal static class HardwareValueRules
         }
         finally
         {
-            ordered.Clear();
-            result.Clear();
+            CryptographicOperations.ZeroMemory(ordered);
+            Wipe(result);
         }
     }
 
@@ -175,7 +177,7 @@ internal static class HardwareValueRules
         }
         finally
         {
-            result.Clear();
+            Wipe(result);
         }
     }
 
@@ -205,7 +207,7 @@ internal static class HardwareValueRules
         }
         finally
         {
-            result.Clear();
+            Wipe(result);
         }
     }
 
@@ -303,7 +305,7 @@ internal static class HardwareValueRules
         }
         finally
         {
-            result.Clear();
+            Wipe(result);
         }
     }
 
@@ -343,6 +345,8 @@ internal static class HardwareValueRules
 
         return true;
     }
+
+    private static void Wipe(Span<char> buffer) => CryptographicOperations.ZeroMemory(MemoryMarshal.AsBytes(buffer));
 
     /// <summary>The UTF-8 bytes of <paramref name="text"/>, for callers that hold a string and need the byte rules.</summary>
     internal static byte[] Utf8(string text) => Encoding.UTF8.GetBytes(text);
