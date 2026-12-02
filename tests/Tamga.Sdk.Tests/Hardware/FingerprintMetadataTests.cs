@@ -8,6 +8,66 @@ namespace Tamga.Sdk.Tests.Hardware;
 
 public class FingerprintMetadataTests
 {
+    public static TheoryData<string> VectorCases { get; } = HardwareVectors.Names("metadata.json");
+
+    [Theory]
+    [MemberData(nameof(VectorCases))]
+    public void TheActivationMetadata_MatchesTheVectors(string name)
+    {
+        var vector = HardwareVectors.Case("metadata.json", name);
+        var input = vector.GetProperty("input");
+        var callerJson = vector.GetProperty("caller_metadata");
+        Dictionary<string, JsonElement>? caller = callerJson.ValueKind == JsonValueKind.Null
+            ? null
+            : callerJson.EnumerateObject().ToDictionary(p => p.Name, p => p.Value.Clone());
+        var detected = input.GetProperty("kind").GetString() == "detected";
+
+        HardwareFingerprint? fingerprint = null;
+        CreateMachineRequest request;
+        if (detected)
+        {
+            Assert.True(HardwareVectors.TryParseSource(input.GetProperty("source").GetString()!, out var source));
+            fingerprint = new HardwareFingerprint(new string('0', 64), source);
+            Assert.Equal(input.GetProperty("strength").GetString(), fingerprint.StrengthLabel);
+            request = new CreateMachineRequest { Fingerprint = fingerprint.Value, LicenseId = LicenseId, Metadata = caller };
+        }
+        else
+        {
+            request = new CreateMachineRequest { Fingerprint = input.GetProperty("value").GetString()!, LicenseId = LicenseId, Metadata = caller };
+        }
+
+        var expect = vector.GetProperty("expect");
+        if (expect.TryGetProperty("error", out var error))
+        {
+            Assert.Equal("reserved-key", error.GetString());
+            var ex = Assert.Throws<ArgumentException>(() => detected ? FingerprintMetadata.ForDetected(request, fingerprint!) : FingerprintMetadata.ForCustom(request));
+            Assert.Contains("'fingerprint'", ex.Message, StringComparison.Ordinal);
+            return;
+        }
+
+        var sent = (detected ? FingerprintMetadata.ForDetected(request, fingerprint!) : FingerprintMetadata.ForCustom(request)).Metadata!;
+        var actualJson = JsonSerializer.SerializeToElement(sent);
+        Assert.True(
+            HardwareVectors.JsonEquals(expect.GetProperty("metadata"), actualJson),
+            $"expected {expect.GetProperty("metadata").GetRawText()} but got {actualJson.GetRawText()}");
+
+        if (detected && caller is null)
+        {
+            Assert.True(HardwareVectors.JsonEquals(expect.GetProperty("metadata"), JsonSerializer.SerializeToElement(fingerprint!.ToMetadata())));
+        }
+    }
+
+    [Fact]
+    public void ToMetadata_ReturnsANewDictionaryEachCall()
+    {
+        var fingerprint = Detected();
+
+        var first = fingerprint.ToMetadata();
+        first["extra"] = JsonSerializer.SerializeToElement(1);
+
+        Assert.Equal(["fingerprint"], fingerprint.ToMetadata().Keys);
+    }
+
     private static readonly Guid LicenseId = Guid.Parse("5b0c1e5e-6d0b-4b8e-8a53-0f4a9d6a1a11");
 
     private static HardwareFingerprint Detected(HardwareFingerprintSource source = HardwareFingerprintSource.BootDiskSerial) =>

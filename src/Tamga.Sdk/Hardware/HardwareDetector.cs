@@ -9,6 +9,8 @@ internal enum HardwarePlatform
     Windows,
     MacOs,
     Linux,
+    Ios,
+    Android,
 }
 
 /// <summary>
@@ -69,6 +71,8 @@ internal static class HardwareDetector
         OperatingSystem.IsWindows() ? HardwarePlatform.Windows :
         OperatingSystem.IsMacOS() ? HardwarePlatform.MacOs :
         OperatingSystem.IsLinux() ? HardwarePlatform.Linux :
+        OperatingSystem.IsIOS() ? HardwarePlatform.Ios :
+        OperatingSystem.IsAndroid() ? HardwarePlatform.Android :
         HardwarePlatform.Other;
 
     /// <summary>The default order for <paramref name="platform"/>, excluding the OS-install tier (which is appended only on opt-in).</summary>
@@ -94,6 +98,19 @@ internal static class HardwareDetector
         _ => [],
     };
 
+    /// <summary>
+    /// Whether <paramref name="source"/> exists on <paramref name="platform"/> at all (contract 3.2). A
+    /// source outside this list is <c>not-on-this-platform</c> without ever being read.
+    /// </summary>
+    public static bool IsImplemented(HardwarePlatform platform, HardwareFingerprintSource source) => platform switch
+    {
+        HardwarePlatform.Windows => source != HardwareFingerprintSource.PlatformUuid,
+        HardwarePlatform.MacOs => source is HardwareFingerprintSource.PlatformUuid or HardwareFingerprintSource.SmbiosSerial,
+        HardwarePlatform.Linux => source != HardwareFingerprintSource.PlatformUuid,
+        HardwarePlatform.Ios or HardwarePlatform.Android => source == HardwareFingerprintSource.OsMachineId,
+        _ => false,
+    };
+
     /// <summary>Runs detection for <paramref name="namespaceUuid"/> and returns the first usable source, or throws.</summary>
     /// <exception cref="InvalidFingerprintNamespaceException"><paramref name="namespaceUuid"/> is not a lowercase hyphenated UUID. Checked first, before the options and before any read.</exception>
     /// <exception cref="InvalidFingerprintOptionsException">A pinned source list is empty, repeats a source, names an undefined source, or pins <c>os-machine-id</c> without opting in. Checked before any read.</exception>
@@ -113,7 +130,9 @@ internal static class HardwareDetector
         var tried = new List<HardwareFingerprintUnavailable>(order.Count);
         foreach (var source in order)
         {
-            var read = reader.Read(source);
+            var read = IsImplemented(platform, source)
+                ? reader.Read(source)
+                : SourceRead.Fail(HardwareFingerprintUnavailableReason.NotOnThisPlatform);
             if (read.IsUsable)
             {
                 return new HardwareFingerprint(HardwareFingerprintHash.Compute(namespaceUuid, source, read.Value), source);

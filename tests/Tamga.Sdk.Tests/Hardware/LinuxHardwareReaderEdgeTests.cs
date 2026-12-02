@@ -1,0 +1,133 @@
+using System.Runtime.Versioning;
+using Xunit;
+
+namespace Tamga.Sdk.Tests.Hardware;
+
+/// <summary>Runs on Unix hosts that are not root: chmod cannot refuse a read to root.</summary>
+public sealed class UnixNonRootFactAttribute : FactAttribute
+{
+    public UnixNonRootFactAttribute()
+    {
+        if (OperatingSystem.IsWindows() || Environment.UserName == "root")
+        {
+            Skip = "Needs a Unix host and an unprivileged user so that chmod can refuse a read.";
+        }
+    }
+}
+
+/// <summary>The failure mappings a materialised tree cannot express portably (a real EACCES, a directory where a file belongs, an oversized file).</summary>
+public sealed class LinuxHardwareReaderEdgeTests : IDisposable
+{
+    private readonly string _root = Path.Combine(Path.GetTempPath(), "tamga-hwfp-edge-" + Guid.NewGuid().ToString("N"));
+
+    public LinuxHardwareReaderEdgeTests() => Directory.CreateDirectory(_root);
+
+    public void Dispose()
+    {
+        try
+        {
+            Directory.Delete(_root, recursive: true);
+        }
+        catch (IOException)
+        {
+            // Left to the OS temp cleaner.
+        }
+    }
+
+    private string Put(string relative, byte[] bytes)
+    {
+        var path = Path.Join(_root, relative);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllBytes(path, bytes);
+        return path;
+    }
+
+    private SourceRead Read(HardwareFingerprintSource source) => new LinuxHardwareReader(_root).Read(source);
+
+    [Fact]
+    public void ADirectoryWhereAFileBelongs_IsAnIoError_NotAPermissionRefusal()
+    {
+        Directory.CreateDirectory(Path.Join(_root, "etc/machine-id"));
+
+        Assert.Equal("reason:io-error", HardwareVectors.Describe(Read(HardwareFingerprintSource.OsMachineId)));
+    }
+
+    [Fact]
+    public void AnOversizedFile_IsAnIoError_NotReadToTheEnd()
+    {
+        Put("etc/machine-id", new byte[5 * 1024 * 1024]);
+
+        Assert.Equal("reason:io-error", HardwareVectors.Describe(Read(HardwareFingerprintSource.OsMachineId)));
+    }
+
+    [UnixNonRootFact]
+    [UnsupportedOSPlatform("windows")]
+    public void ARefusedRead_IsPermissionDenied_AndTheFirstExistingCandidateSetsTheReason()
+    {
+        var path = Put("sys/class/dmi/id/product_uuid", "4c4c4544-0042-3510-8039-b7c04f594d32\n"u8.ToArray());
+        File.SetUnixFileMode(path, UnixFileMode.None);
+        Put("etc/machine-id", "0123abcd\n"u8.ToArray());
+        File.SetUnixFileMode(Path.Join(_root, "etc/machine-id"), UnixFileMode.None);
+
+        try
+        {
+            Assert.Equal("reason:permission-denied", HardwareVectors.Describe(Read(HardwareFingerprintSource.SmbiosSystemUuid)));
+            Assert.Equal("reason:permission-denied", HardwareVectors.Describe(Read(HardwareFingerprintSource.OsMachineId)));
+        }
+        finally
+        {
+            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            File.SetUnixFileMode(Path.Join(_root, "etc/machine-id"), UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        }
+    }
+
+    [Fact]
+    public void AnAbsentFile_IsMissing_ForEveryFileSource()
+    {
+        foreach (var source in new[]
+        {
+            HardwareFingerprintSource.SmbiosSystemUuid,
+            HardwareFingerprintSource.SmbiosSerial,
+            HardwareFingerprintSource.OsMachineId,
+            HardwareFingerprintSource.BootDiskSerial,
+            HardwareFingerprintSource.PermanentMac,
+        })
+        {
+            Assert.Equal("reason:missing", HardwareVectors.Describe(Read(source)));
+        }
+    }
+
+    [Fact]
+    public void ASourceTheLinuxReaderDoesNotHave_IsNotOnThisPlatform() =>
+        Assert.Equal("reason:not-on-this-platform", HardwareVectors.Describe(Read(HardwareFingerprintSource.PlatformUuid)));
+
+    [Fact]
+    public void ANetClassThatIsAFile_IsMissing()
+    {
+        Put("sys/class/net", "not a directory"u8.ToArray());
+
+        Assert.Equal("reason:missing", HardwareVectors.Describe(Read(HardwareFingerprintSource.PermanentMac)));
+    }
+
+    [Fact]
+    public void ARootMountWithAMalformedDevice_IsMissing_NotAnEarlierLinesDevice()
+    {
+        Put("proc/self/mountinfo", "28 1 8:1 / / rw - ext4 /dev/a rw\n29 1 8x1 / / rw - ext4 /dev/b rw\n"u8.ToArray());
+
+        Assert.Equal("reason:missing", HardwareVectors.Describe(Read(HardwareFingerprintSource.BootDiskSerial)));
+    }
+
+    [Theory]
+    [InlineData("nvme0n1", "nvme0")]
+    [InlineData("nvme12n34", "nvme12")]
+    [InlineData("nvme0c1n1", null)]
+    [InlineData("nvme0n1p1", null)]
+    [InlineData("nvme0", null)]
+    [InlineData("nvmen1", null)]
+    [InlineData("nvme0n", null)]
+    [InlineData("nvme0nx", null)]
+    [InlineData("sda", null)]
+    [InlineData("", null)]
+    public void TheNvmeController_IsDerivedOnlyFromAnExactNvmeDiskName(string diskName, string? expected) =>
+        Assert.Equal(expected, LinuxHardwareReader.NvmeController(diskName));
+}

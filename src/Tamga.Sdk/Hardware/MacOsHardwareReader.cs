@@ -1,6 +1,5 @@
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
-using System.Text;
 
 namespace Tamga.Sdk;
 
@@ -13,12 +12,12 @@ internal sealed class MacOsHardwareReader : IHardwareSourceReader
 {
     public SourceRead Read(HardwareFingerprintSource source) => source switch
     {
-        HardwareFingerprintSource.PlatformUuid => ReadProperty("IOPlatformUUID", HardwareValueRules.Uuid),
-        HardwareFingerprintSource.SmbiosSerial => ReadProperty("IOPlatformSerialNumber", HardwareValueRules.Serial),
+        HardwareFingerprintSource.PlatformUuid => ReadProperty("IOPlatformUUID", static bytes => HardwareValueRules.Uuid(bytes)),
+        HardwareFingerprintSource.SmbiosSerial => ReadProperty("IOPlatformSerialNumber", static bytes => HardwareValueRules.Serial(bytes)),
         _ => SourceRead.Fail(HardwareFingerprintUnavailableReason.NotOnThisPlatform),
     };
 
-    private static SourceRead ReadProperty(string property, Func<string, SourceRead> rule)
+    private static SourceRead ReadProperty(string property, Func<byte[], SourceRead> rule)
     {
         var failure = MacOsNative.TryReadPlatformString(property, out var utf8);
         if (failure != MacOsNative.ReadFailure.None || utf8 is null)
@@ -32,7 +31,7 @@ internal sealed class MacOsHardwareReader : IHardwareSourceReader
 
         try
         {
-            return rule(Encoding.UTF8.GetString(utf8));
+            return rule(utf8);
         }
         finally
         {

@@ -10,6 +10,63 @@ public class WindowsStructsTests
 {
     private const long Base = 0x7000_0000;
 
+    public static TheoryData<string> DescriptorCases { get; } = HardwareVectors.Names("windows-buffers.json", "storage_descriptors");
+
+    public static TheoryData<string> ExtentCases { get; } = HardwareVectors.Names("windows-buffers.json", "disk_extents");
+
+    public static TheoryData<string> AdapterCases { get; } = HardwareVectors.Names("windows-buffers.json", "adapters");
+
+    [Theory]
+    [MemberData(nameof(DescriptorCases))]
+    public void TheStorageDescriptor_MatchesTheVectors(string name)
+    {
+        var vector = HardwareVectors.Case("windows-buffers.json", name, "storage_descriptors");
+        var buffer = HardwareVectors.FromHex(vector.GetProperty("buffer_hex").GetString()!);
+
+        var serial = WindowsStructs.DeviceSerial(buffer);
+        var actual = serial is null ? SourceRead.Fail(HardwareFingerprintUnavailableReason.Missing) : HardwareValueRules.Serial(serial);
+
+        Assert.Equal(HardwareVectors.Describe(vector.GetProperty("expect")), HardwareVectors.Describe(actual));
+    }
+
+    [Theory]
+    [MemberData(nameof(ExtentCases))]
+    public void TheDiskExtents_MatchTheVectors(string name)
+    {
+        var vector = HardwareVectors.Case("windows-buffers.json", name, "disk_extents");
+        var expect = vector.GetProperty("expect");
+
+        var actual = WindowsStructs.LowestDiskNumber(HardwareVectors.FromHex(vector.GetProperty("buffer_hex").GetString()!));
+
+        if (expect.TryGetProperty("disk_number", out var disk))
+        {
+            Assert.Equal(disk.GetUInt32(), actual);
+        }
+        else
+        {
+            Assert.Equal("missing", expect.GetProperty("reason").GetString());
+            Assert.Null(actual);
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(AdapterCases))]
+    public void TheAdapterSelection_MatchesTheVectors(string name)
+    {
+        var vector = HardwareVectors.Case("windows-buffers.json", name, "adapters");
+        var adapters = vector.GetProperty("adapters").EnumerateArray().Select(a => new WindowsStructs.Adapter(
+            HardwareValueRules.Utf8(a.GetProperty("adapter_name").GetString()!),
+            a.GetProperty("if_type").GetUInt32(),
+            HardwareVectors.FromHex(a.GetProperty("physical_address_hex").GetString()!)));
+
+        var mac = WindowsStructs.SelectPermanentMac(adapters);
+        var text = mac is null ? null : HardwareValueRules.NormaliseMacBytes(mac);
+
+        Assert.Equal(
+            HardwareVectors.Describe(vector.GetProperty("expect")),
+            text is null ? "reason:missing" : $"value:{text}");
+    }
+
     private static byte[] Extents(params uint[] disks)
     {
         var buffer = new byte[8 + (disks.Length * 24)];
@@ -60,7 +117,7 @@ public class WindowsStructsTests
         Assert.Equal("SWXY"u8.ToArray(), WindowsStructs.DeviceSerial(Descriptor("SWXY")));
 
     [Fact]
-    public void ADescriptorWithoutASerial_ATruncatedOne_OrAnOffsetOutsideTheReply_YieldsNothing()
+    public void ADescriptorWithoutASerial_ATruncatedOne_OrAnOffsetOutsideTheReply_IsMissing()
     {
         Assert.Null(WindowsStructs.DeviceSerial(Descriptor(null)));
         Assert.Null(WindowsStructs.DeviceSerial(new byte[10]));
@@ -69,13 +126,13 @@ public class WindowsStructsTests
     }
 
     [Fact]
-    public void AnUnterminatedSerial_IsReadOnlyUpToTheEndOfTheReply()
+    public void AnUnterminatedSerial_IsMissing()
     {
         var reply = Descriptor(null);
         BinaryPrimitives.WriteUInt32LittleEndian(reply.AsSpan(24), 60);
         reply.AsSpan(60).Fill((byte)'Z');
 
-        Assert.Equal("ZZZZ"u8.ToArray(), WindowsStructs.DeviceSerial(reply));
+        Assert.Null(WindowsStructs.DeviceSerial(reply));
     }
 
     [Fact]
@@ -90,6 +147,7 @@ public class WindowsStructsTests
             _ = WindowsStructs.LowestDiskNumber(span);
             _ = WindowsStructs.DeviceSerial(span);
             _ = WindowsStructs.Adapters(span, Base);
+            _ = WindowsStructs.SelectPermanentMac(WindowsStructs.Adapters(span, Base));
         }
     }
 
@@ -136,52 +194,47 @@ public class WindowsStructsTests
     private static readonly byte[] MacB = [0x02, 0x11, 0x22, 0x33, 0x44, 0x55];
 
     [Fact]
-    public void EthernetAndWifiAdapters_AreKept_WithTheirNameAndSixAddressBytes()
+    public void EveryListedAdapter_IsReturned_WithItsNameTypeAndDeclaredAddress()
     {
         var buffer = new AdapterBuffer()
             .Add(6, "{AAAA}", MacA)
             .Add(71, "{BBBB}", MacB)
-            .Build();
-
-        var adapters = WindowsStructs.Adapters(buffer, Base);
-
-        Assert.Equal(2, adapters.Count);
-        Assert.Equal("{AAAA}"u8.ToArray(), adapters[0].Name);
-        Assert.Equal(MacA, adapters[0].Mac);
-        Assert.Equal(MacB, adapters[1].Mac);
-    }
-
-    [Fact]
-    public void LoopbackTunnelAndOtherTypes_AndAdaptersWithoutASixByteAddress_AreDropped()
-    {
-        var buffer = new AdapterBuffer()
             .Add(24, "{LOOP}", MacA)
-            .Add(131, "{TUN}", MacA)
-            .Add(6, "{EMPTY}", MacA, macLength: 0)
-            .Add(6, "{LONG}", MacA, macLength: 8)
-            .Add(6, "{GOOD}", MacB)
+            .Add(6, "{SHORT}", MacA, macLength: 4)
             .Build();
 
         var adapters = WindowsStructs.Adapters(buffer, Base);
 
-        Assert.Single(adapters);
-        Assert.Equal("{GOOD}"u8.ToArray(), adapters[0].Name);
+        Assert.Equal(4, adapters.Count);
+        Assert.Equal("{AAAA}"u8.ToArray(), adapters[0].Name);
+        Assert.Equal(6u, adapters[0].IfType);
+        Assert.Equal(MacA, adapters[0].Address);
+        Assert.Equal(71u, adapters[1].IfType);
+        Assert.Equal(MacA[..4], adapters[3].Address);
     }
 
     [Fact]
-    public void AnAllZeroOrBroadcastAddress_IsExcluded_LikeOnLinux()
+    public void TheSelection_TakesTheFirstNameBytewise_FromEthernetAndWifiOnly_WithASixByteRealAddress()
     {
         var buffer = new AdapterBuffer()
-            .Add(6, "{ZERO}", new byte[6])
-            .Add(6, "{BCAST}", [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF])
-            .Add(6, "{GOOD}", MacB)
+            .Add(24, "{0000}", MacA)
+            .Add(131, "{0001}", MacA)
+            .Add(6, "{0002}", MacA, macLength: 0)
+            .Add(6, "{0003}", MacA, macLength: 8)
+            .Add(6, "{0004}", new byte[6])
+            .Add(6, "{0005}", [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF])
+            .Add(71, "{BBBB}", MacB)
+            .Add(6, "{CCCC}", MacA)
             .Build();
 
-        var adapters = WindowsStructs.Adapters(buffer, Base);
+        var mac = WindowsStructs.SelectPermanentMac(WindowsStructs.Adapters(buffer, Base));
 
-        Assert.Single(adapters);
-        Assert.Equal("{GOOD}"u8.ToArray(), adapters[0].Name);
+        Assert.Equal(MacB, mac);
     }
+
+    [Fact]
+    public void WithNoQualifyingAdapter_NothingIsSelected() =>
+        Assert.Null(WindowsStructs.SelectPermanentMac([]));
 
     [Fact]
     public void ANextPointerOutsideTheBuffer_EndsTheWalk_WithoutReadingOutOfBounds()
@@ -232,5 +285,5 @@ public class WindowsStructsTests
 
     [Fact]
     public void TheAdapterFormatting_NeverShowsTheAddress() =>
-        Assert.DoesNotContain("1A", new WindowsStructs.Adapter("{A}"u8.ToArray(), MacA).ToString(), StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("1A", new WindowsStructs.Adapter("{A}"u8.ToArray(), 6, MacA).ToString(), StringComparison.OrdinalIgnoreCase);
 }

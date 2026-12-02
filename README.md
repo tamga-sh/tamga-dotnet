@@ -200,6 +200,8 @@ lists every source with its reason (`not-on-this-platform`, `permission-denied`,
 `missing`, `placeholder` or `io-error`); there is never a silent fallback. On a platform with
 nothing to try, `Tried` is empty and `Reason` is `not-on-this-platform`.
 Detection never starts a process (`wmic`, `ioreg`, `dmidecode`) and never touches the network.
+iOS and Android have no readable source in this plain .NET library (their OS-install ids need a
+platform API); use `Compute` with an id of your own there.
 
 **3. Root Linux services.** The default order never reads the SMBIOS UUID, so that a root
 run and a user run of the same program agree. A service that runs as root and wants it

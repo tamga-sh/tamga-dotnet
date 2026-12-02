@@ -1,10 +1,110 @@
+using System.Text.Json;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace Tamga.Sdk.Tests.Hardware;
 
-public class HardwareDetectorTests
+public class HardwareDetectorTests(ITestOutputHelper output)
 {
     private const string Namespace = "0e8b7f0a-2c41-4a0e-9d3b-5a1f6c2d7e90";
+
+    private static bool Expressible(JsonElement vector) => HardwareVectors.TryReadPin(vector.GetProperty("sources"), out _);
+
+    public static TheoryData<string> VectorCases { get; } = HardwareVectors.Names("detector.json", where: Expressible);
+
+    /// <summary>
+    /// The vector's mock reader: a result per reader key, and a failure for any key that is not listed
+    /// ("a key that is not listed must never be read"). On Windows <c>smbios-serial</c> has no reader of
+    /// its own: it is the ordered fallback of <c>smbios-system-serial</c> then <c>smbios-board-serial</c>.
+    /// </summary>
+    private sealed class VectorReader(HardwarePlatform platform, JsonElement readers) : IHardwareSourceReader
+    {
+        public int Reads { get; private set; }
+
+        public SourceRead Read(HardwareFingerprintSource source)
+        {
+            if (platform == HardwarePlatform.Windows && source == HardwareFingerprintSource.SmbiosSerial)
+            {
+                return OrderedFallback.Resolve([() => ReadKey("smbios-system-serial"), () => ReadKey("smbios-board-serial")]);
+            }
+
+            return ReadKey(HardwareFingerprintWire.Label(source))!.Value;
+        }
+
+        private SourceRead? ReadKey(string key)
+        {
+            Reads++;
+            Assert.True(readers.TryGetProperty(key, out var result), $"The mock reader '{key}' was read but the vector does not list it.");
+            return HardwareVectors.ToRead(result);
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(VectorCases))]
+    public void TheDetector_MatchesTheVectors(string name)
+    {
+        var vector = HardwareVectors.Case("detector.json", name);
+        var platform = HardwareVectors.ParsePlatform(vector.GetProperty("platform").GetString()!);
+        HardwareVectors.TryReadPin(vector.GetProperty("sources"), out var pin);
+        var options = new HardwareFingerprintOptions { Sources = pin, AllowOsInstallIds = vector.GetProperty("allow_os_install_ids").GetBoolean() };
+        var reader = new VectorReader(platform, vector.GetProperty("readers"));
+        var ns = vector.GetProperty("namespace").GetString()!;
+        var expect = vector.GetProperty("expect");
+
+        if (expect.TryGetProperty("fingerprint", out var fingerprint))
+        {
+            var result = HardwareDetector.Detect(ns, options, platform, reader);
+            Assert.Equal(fingerprint.GetString(), result.Value);
+            Assert.Equal(expect.GetProperty("source").GetString(), result.SourceLabel);
+            Assert.Equal(expect.GetProperty("strength").GetString(), result.StrengthLabel);
+            return;
+        }
+
+        switch (expect.GetProperty("error").GetString())
+        {
+            case "no-usable-source":
+                var ex = Assert.Throws<NoUsableFingerprintSourceException>(() => HardwareDetector.Detect(ns, options, platform, reader));
+                Assert.Equal(
+                    expect.GetProperty("reasons").EnumerateArray().Select(r => $"{r.GetProperty("source").GetString()}={r.GetProperty("reason").GetString()}"),
+                    ex.Tried.Select(t => $"{HardwareFingerprintWire.Label(t.Source)}={HardwareFingerprintWire.Label(t.Reason)}"));
+                if (expect.TryGetProperty("reason", out var reason))
+                {
+                    Assert.Equal("not-on-this-platform", reason.GetString());
+                    Assert.Empty(ex.Tried);
+                    Assert.Equal(HardwareFingerprintUnavailableReason.NotOnThisPlatform, ex.Reason);
+                }
+
+                break;
+            case "invalid-namespace":
+                Assert.Throws<InvalidFingerprintNamespaceException>(() => HardwareDetector.Detect(ns, options, platform, reader));
+                Assert.Equal(expect.GetProperty("reads").GetInt32(), reader.Reads);
+                break;
+            case "invalid-options":
+                Assert.Throws<InvalidFingerprintOptionsException>(() => HardwareDetector.Detect(ns, options, platform, reader));
+                Assert.Equal(expect.GetProperty("reads").GetInt32(), reader.Reads);
+                break;
+            case var other:
+                Assert.Fail($"Unknown expected error '{other}'.");
+                break;
+        }
+    }
+
+    [Fact]
+    public void CasesWhosePinAnEnumCannotExpress_AreSkipped_AndCounted()
+    {
+        var skipped = HardwareVectors.Cases("detector.json").Where(c => !Expressible(c)).Select(HardwareVectors.Name).ToList();
+        foreach (var name in skipped)
+        {
+            output.WriteLine($"SKIPPED (the pin names a label outside the six-member HardwareFingerprintSource enum): {name}");
+        }
+
+        output.WriteLine($"{skipped.Count} of {HardwareVectors.Cases("detector.json").Count()} detector vectors are not expressible through the typed API.");
+        Assert.All(skipped, name =>
+        {
+            var labels = HardwareVectors.Case("detector.json", name).GetProperty("sources").EnumerateArray().Select(l => l.GetString()!);
+            Assert.Contains(labels, label => !HardwareVectors.TryParseSource(label, out _));
+        });
+    }
 
     /// <summary>Answers from a fixed table and records the order it was asked in.</summary>
     private sealed class FakeReader(Dictionary<HardwareFingerprintSource, SourceRead> answers) : IHardwareSourceReader
@@ -175,7 +275,8 @@ public class HardwareDetectorTests
             HardwarePlatform.Linux,
             reader));
 
-        Assert.Equal([HardwareFingerprintSource.PlatformUuid], reader.Asked);
+        Assert.Empty(reader.Asked); // a source the platform does not implement is never read
+        Assert.Equal(HardwareFingerprintSource.PlatformUuid, ex.Tried.Single().Source);
         Assert.Equal(HardwareFingerprintUnavailableReason.NotOnThisPlatform, ex.Tried.Single().Reason);
         Assert.Null(ex.Reason);
     }

@@ -210,10 +210,7 @@ internal static partial class WindowsNative
         return null;
     }
 
-    /// <summary>
-    /// The permanent-MAC candidates: adapters of Ethernet or 802.11 type with a six-byte address,
-    /// each as its GUID name and address bytes, in no particular order.
-    /// </summary>
+    /// <summary>Every adapter <c>GetAdaptersAddresses</c> lists, as its GUID name, type and address; selection is in <see cref="WindowsStructs.SelectPermanentMac"/>.</summary>
     internal static bool TryGetAdapters(out List<WindowsStructs.Adapter>? adapters, out Failure failure)
     {
         adapters = null;

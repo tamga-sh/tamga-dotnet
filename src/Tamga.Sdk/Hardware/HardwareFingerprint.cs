@@ -188,6 +188,17 @@ public sealed record HardwareFingerprint
     /// <summary>The wire string of <see cref="Strength"/>, e.g. <c>hardware-weak</c>.</summary>
     public string StrengthLabel => HardwareFingerprintWire.Label(Strength);
 
+    /// <summary>
+    /// The activation metadata for this fingerprint: <c>{"fingerprint":{"scheme":"tamga-hw-v1","source":"…","strength":"…"}}</c>,
+    /// a new dictionary on every call, ready to assign to <see cref="Models.CreateMachineRequest.Metadata"/>.
+    /// </summary>
+    /// <remarks>
+    /// The activation helpers add this themselves, so setting it by hand is only needed when you build
+    /// the request elsewhere. The key <c>fingerprint</c> is reserved.
+    /// </remarks>
+    public Dictionary<string, System.Text.Json.JsonElement> ToMetadata() =>
+        new(StringComparer.Ordinal) { [FingerprintMetadata.Key] = FingerprintMetadata.Detected(this) };
+
     private bool PrintMembers(StringBuilder builder)
     {
         builder.Append("Source = ").Append(SourceLabel).Append(", Strength = ").Append(StrengthLabel);

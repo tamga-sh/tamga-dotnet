@@ -74,6 +74,16 @@
   </ItemGroup>
 
   <!--
+    Frozen shared hardware-fingerprint vectors (tamga-hw-v1), copied to the output directory because
+    the Linux-tree vectors are enumerated as files. A byte-for-byte copy: see
+    Fixtures/HardwareFingerprint/PROVENANCE.md — do NOT edit, and report a disagreeing case by id.
+    The provenance-only generator and the docs are not copied.
+  -->
+  <ItemGroup>
+    <None Include="Fixtures/HardwareFingerprint/**/*.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <!--
     Inline coverage-gate threshold for `dotnet test`. Matches the CI
     invocation in .github/workflows/ci.yml — see CLAUDE.md "Testing".
     Not embedded as a static <CoverletThreshold> here because CI passes it

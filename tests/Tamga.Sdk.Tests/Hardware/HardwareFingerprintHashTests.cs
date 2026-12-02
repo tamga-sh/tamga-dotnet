@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using Xunit;
 
 namespace Tamga.Sdk.Tests.Hardware;
@@ -7,6 +8,40 @@ namespace Tamga.Sdk.Tests.Hardware;
 public class HardwareFingerprintHashTests
 {
     private const string Namespace = "0e8b7f0a-2c41-4a0e-9d3b-5a1f6c2d7e90";
+
+    public static TheoryData<string> HashCases { get; } = HardwareVectors.Names("hardware-fingerprint.json", "vectors");
+
+    public static TheoryData<string> InvalidNamespaceCases { get; } = HardwareVectors.Names("hardware-fingerprint.json", "invalid_namespaces");
+
+    [Theory]
+    [MemberData(nameof(HashCases))]
+    public void TheHash_MatchesTheVectors(string name)
+    {
+        var vector = HardwareVectors.Case("hardware-fingerprint.json", name, "vectors");
+        Assert.True(HardwareVectors.TryParseSource(vector.GetProperty("source").GetString()!, out var source));
+        var ns = vector.GetProperty("namespace").GetString()!;
+        var value = vector.GetProperty("value").GetString()!;
+
+        Assert.Equal(vector.GetProperty("fingerprint").GetString(), HardwareFingerprintHash.Compute(ns, source, value));
+        Assert.Equal(vector.GetProperty("strength").GetString(), HardwareFingerprintWire.Label(HardwareFingerprintWire.StrengthOf(source)));
+        Assert.Equal(
+            vector.GetProperty("canonical").GetString()!.Replace("<US>", "\u001F", StringComparison.Ordinal),
+            MachineFingerprint.Canonicalize(
+                ("scheme", "tamga-hw-v1"), ("ns", ns), ("source", vector.GetProperty("source").GetString()!), ("value", value)));
+    }
+
+    [Theory]
+    [MemberData(nameof(InvalidNamespaceCases))]
+    public void AnInvalidNamespace_IsRefusedByTheNamespaceCheck_AndByDetection(string name)
+    {
+        var vector = HardwareVectors.Case("hardware-fingerprint.json", name, "invalid_namespaces");
+        var ns = vector.GetProperty("namespace").GetString()!;
+
+        Assert.Throws<InvalidFingerprintNamespaceException>(() => HardwareFingerprintHash.ValidateNamespace(ns));
+        Assert.Throws<InvalidFingerprintNamespaceException>(() => HardwareFingerprintHash.Compute(ns, HardwareFingerprintSource.BootDiskSerial, "S1"));
+        Assert.Throws<InvalidFingerprintNamespaceException>(() =>
+            HardwareDetector.Detect(ns, null, HardwarePlatform.Linux, new LinuxHardwareReader("/nonexistent-root-for-vector")));
+    }
 
     [Fact]
     public void TheHash_IsTheV1ComputeOverTheFourLabelledComponents()

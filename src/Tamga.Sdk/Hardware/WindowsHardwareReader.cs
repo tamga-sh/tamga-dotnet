@@ -7,9 +7,9 @@ namespace Tamga.Sdk;
 
 /// <summary>
 /// Windows, without administrator rights and without WMI: the firmware SMBIOS table, the disk
-/// descriptor of the system volume, the adapter list and the registry. The decoding of each reply
-/// is in <see cref="WindowsStructs"/> and <see cref="HardwareValueRules"/>; this class only chooses
-/// what to ask for and maps failures onto the contract's reasons.
+/// descriptor of the system volume, the adapter list and the registry. The decoding of each reply is
+/// in <see cref="WindowsStructs"/>, <see cref="SmbiosParser"/> and <see cref="HardwareValueRules"/>;
+/// this class only chooses what to ask for and maps failures onto the contract's reasons.
 /// </summary>
 [SupportedOSPlatform("windows")]
 internal sealed class WindowsHardwareReader : IHardwareSourceReader
@@ -19,17 +19,22 @@ internal sealed class WindowsHardwareReader : IHardwareSourceReader
 
     public SourceRead Read(HardwareFingerprintSource source) => source switch
     {
-        HardwareFingerprintSource.SmbiosSystemUuid => ReadSmbios(HardwareValueRules.SmbiosSystemUuid),
-        HardwareFingerprintSource.SmbiosSerial => ReadSmbios(HardwareValueRules.SmbiosSerial),
+        HardwareFingerprintSource.SmbiosSystemUuid => ReadSmbios(static fields => fields.SystemUuid),
+        HardwareFingerprintSource.SmbiosSerial => ReadSmbios(static fields => SerialChain(fields)),
         HardwareFingerprintSource.BootDiskSerial => ReadBootDiskSerial(),
         HardwareFingerprintSource.PermanentMac => ReadPermanentMac(),
         HardwareFingerprintSource.OsMachineId => ReadMachineGuid(),
         _ => SourceRead.Fail(HardwareFingerprintUnavailableReason.NotOnThisPlatform),
     };
 
-    private delegate SourceRead SmbiosRule(ReadOnlySpan<byte> rawSmbiosData);
+    /// <summary>The system serial, then the baseboard serial. Both candidates always exist, so an unusable chain reports the system serial's reason.</summary>
+    internal static SourceRead SerialChain(SmbiosFields fields) => OrderedFallback.Resolve(
+    [
+        () => fields.SystemSerial,
+        () => fields.BoardSerial,
+    ]);
 
-    private static SourceRead ReadSmbios(SmbiosRule rule)
+    private static SourceRead ReadSmbios(Func<SmbiosFields, SourceRead> select)
     {
         if (!WindowsNative.TryGetSmbiosTable(out var table, out var failure) || table is null)
         {
@@ -38,7 +43,7 @@ internal sealed class WindowsHardwareReader : IHardwareSourceReader
 
         try
         {
-            return rule(table);
+            return select(SmbiosParser.ParseRaw(table));
         }
         finally
         {
@@ -55,14 +60,14 @@ internal sealed class WindowsHardwareReader : IHardwareSourceReader
             return SourceRead.Fail(HardwareFingerprintUnavailableReason.IoError);
         }
 
-        if (!WindowsNative.TryGetBootDiskSerial(drive, out var serial, out var failure) || serial is null)
+        if (!WindowsNative.TryGetBootDiskSerial(drive, out var serial, out var failure))
         {
             return SourceRead.Fail(failure.Reason, failure.OsErrorCode);
         }
 
         try
         {
-            return HardwareValueRules.SerialBytes(serial);
+            return HardwareValueRules.Serial(serial);
         }
         finally
         {
@@ -77,22 +82,17 @@ internal sealed class WindowsHardwareReader : IHardwareSourceReader
             return SourceRead.Fail(failure.Reason, failure.OsErrorCode);
         }
 
-        if (adapters.Count == 0)
-        {
-            return SourceRead.Fail(HardwareFingerprintUnavailableReason.Missing);
-        }
-
-        // The adapter GUID name is stable across reboots where IfIndex is not; ordinal byte order.
-        var first = adapters.MinBy(static a => a.Name, ByteArrayComparer.Instance);
         try
         {
-            return HardwareValueRules.Mac(first.Mac);
+            return WindowsStructs.SelectPermanentMac(adapters) is { } mac && HardwareValueRules.NormaliseMacBytes(mac) is { } text
+                ? SourceRead.Ok(text)
+                : SourceRead.Fail(HardwareFingerprintUnavailableReason.Missing);
         }
         finally
         {
             foreach (var adapter in adapters)
             {
-                CryptographicOperations.ZeroMemory(adapter.Mac);
+                CryptographicOperations.ZeroMemory(adapter.Address);
             }
         }
     }
@@ -105,23 +105,16 @@ internal sealed class WindowsHardwareReader : IHardwareSourceReader
             using var hive = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64);
             using var key = hive.OpenSubKey(CryptographyKey, writable: false);
             return key?.GetValue(MachineGuidValue) is string guid
-                ? HardwareValueRules.MachineId(guid)
+                ? HardwareValueRules.MachineId(HardwareValueRules.Utf8(guid))
                 : SourceRead.Fail(HardwareFingerprintUnavailableReason.Missing);
         }
         catch (Exception ex) when (ex is SecurityException or UnauthorizedAccessException)
         {
             return SourceRead.Fail(HardwareFingerprintUnavailableReason.PermissionDenied);
         }
-        catch (IOException ex)
+        catch (IOException)
         {
-            return SourceRead.Fail(HardwareFingerprintUnavailableReason.IoError, ex.HResult & 0xFFFF);
+            return SourceRead.Fail(HardwareFingerprintUnavailableReason.IoError);
         }
-    }
-
-    private sealed class ByteArrayComparer : IComparer<byte[]>
-    {
-        internal static readonly ByteArrayComparer Instance = new();
-
-        public int Compare(byte[]? x, byte[]? y) => x.AsSpan().SequenceCompareTo(y.AsSpan());
     }
 }
