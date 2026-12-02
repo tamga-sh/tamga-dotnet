@@ -23,6 +23,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "OfflineProof", "samples\Off
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Entitlements", "samples\Entitlements\Entitlements.csproj", "{8A668CFD-5CD9-4D24-8A02-521EDFBDFE13}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "HardwareFingerprint", "samples\HardwareFingerprint\HardwareFingerprint.csproj", "{2E91015C-A146-4725-BB0B-4EE3F96596CD}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -117,6 +119,18 @@ Global
 		{8A668CFD-5CD9-4D24-8A02-521EDFBDFE13}.Release|x64.Build.0 = Release|Any CPU
 		{8A668CFD-5CD9-4D24-8A02-521EDFBDFE13}.Release|x86.ActiveCfg = Release|Any CPU
 		{8A668CFD-5CD9-4D24-8A02-521EDFBDFE13}.Release|x86.Build.0 = Release|Any CPU
+		{2E91015C-A146-4725-BB0B-4EE3F96596CD}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{2E91015C-A146-4725-BB0B-4EE3F96596CD}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{2E91015C-A146-4725-BB0B-4EE3F96596CD}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{2E91015C-A146-4725-BB0B-4EE3F96596CD}.Debug|x64.Build.0 = Debug|Any CPU
+		{2E91015C-A146-4725-BB0B-4EE3F96596CD}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{2E91015C-A146-4725-BB0B-4EE3F96596CD}.Debug|x86.Build.0 = Debug|Any CPU
+		{2E91015C-A146-4725-BB0B-4EE3F96596CD}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{2E91015C-A146-4725-BB0B-4EE3F96596CD}.Release|Any CPU.Build.0 = Release|Any CPU
+		{2E91015C-A146-4725-BB0B-4EE3F96596CD}.Release|x64.ActiveCfg = Release|Any CPU
+		{2E91015C-A146-4725-BB0B-4EE3F96596CD}.Release|x64.Build.0 = Release|Any CPU
+		{2E91015C-A146-4725-BB0B-4EE3F96596CD}.Release|x86.ActiveCfg = Release|Any CPU
+		{2E91015C-A146-4725-BB0B-4EE3F96596CD}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -129,5 +143,6 @@ Global
 		{8D0576FE-5458-405A-8104-3759B32D1F34} = {5D20AA90-6969-D8BD-9DCD-8634F4692FDA}
 		{D11AFEBB-52A9-4966-AA37-C2243FF8D73B} = {5D20AA90-6969-D8BD-9DCD-8634F4692FDA}
 		{8A668CFD-5CD9-4D24-8A02-521EDFBDFE13} = {5D20AA90-6969-D8BD-9DCD-8634F4692FDA}
+		{2E91015C-A146-4725-BB0B-4EE3F96596CD} = {5D20AA90-6969-D8BD-9DCD-8634F4692FDA}
 	EndGlobalSection
 EndGlobal

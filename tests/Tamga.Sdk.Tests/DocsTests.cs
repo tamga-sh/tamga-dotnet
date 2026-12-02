@@ -25,6 +25,40 @@ public class DocsTests
     private static string XmlDoc() => File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Tamga.Sdk.xml"));
 
     [Fact]
+    public void TheReadme_HasTheMachineFingerprintsSection_WithAllEightTopics()
+    {
+        var readme = Readme();
+        var start = readme.IndexOf("### Machine fingerprints", StringComparison.Ordinal);
+        Assert.True(start >= 0, "README is missing the 'Machine fingerprints' section.");
+        var section = readme[start..readme.IndexOf("### Reads", start, StringComparison.Ordinal)];
+
+        foreach (var topic in new[]
+        {
+            "**1. Hardware or custom.**",
+            "**2. Sources.**",
+            "**3. Root Linux services.**",
+            "**4. Pin what you first detected.**",
+            "**5. OS-install ids are refused by default.**",
+            "**6. Offline caveat.**",
+            "**7. Detection blocks.**",
+            "**8. Privacy.**",
+        })
+        {
+            Assert.Contains(topic, section);
+        }
+
+        // Every wire label of the source table, and the reserved-key rule.
+        foreach (var source in Enum.GetValues<HardwareFingerprintSource>())
+        {
+            Assert.Contains($"`{HardwareFingerprintWire.Label(source)}`", section);
+        }
+
+        Assert.Contains("metadata.fingerprint", section);
+        Assert.Contains("reserved", section);
+        Assert.Contains("Task.Run", section);
+    }
+
+    [Fact]
     public void TheReadme_HasTheSecureIntegrationChecklist_AndTheTrustAnchorRule()
     {
         var readme = Readme();

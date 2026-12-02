@@ -96,10 +96,11 @@ heartbeat.Faulted += ex =>
 heartbeat.Start();
 ```
 
-[`samples/`](samples/) holds six runnable console programs covering
+[`samples/`](samples/) holds seven runnable console programs covering
 validation, offline license checkout and verification, machine activation
-with heartbeats, offline proofs, entitlements, and a product-pinned secure
-integration (`samples/SecureIntegration`).
+with heartbeats, offline proofs, entitlements, a product-pinned secure
+integration (`samples/SecureIntegration`), and hardware fingerprint detection
+(`samples/HardwareFingerprint`).
 
 ### Activation that can run twice
 
@@ -153,6 +154,94 @@ strategies' duplicate checks do include the caller's own license rows, so a
 genuine re-activation conflicts — and is found — under every one of them.
 `AlreadyActivated` therefore means "this license already has this machine", the
 strong reading.
+
+### Machine fingerprints
+
+A machine's fingerprint decides which seat it takes. There are two ways to get one.
+
+```csharp
+// Hardware: read from this machine, namespaced by your account UUID.
+HardwareFingerprint fingerprint = client.DetectFingerprint();   // or MachineFingerprint.Detect(accountId)
+
+var (machine, validation) = await client.ActivateMachineAsync(
+    new CreateMachineRequest { Fingerprint = fingerprint.Value, LicenseId = licenseId },
+    fingerprint);
+
+// Custom: you choose the components (containers, Kubernetes, CI, per-user licensing).
+string custom = MachineFingerprint.Compute(("deployment", deploymentId));
+```
+
+**1. Hardware or custom.** Use detection for an installed desktop or server application that
+keeps running on one physical or virtual machine. Use `MachineFingerprint.Compute` with an id
+you choose for anything that has no stable hardware: containers, Kubernetes pods (use a
+deployment id), auto-scaling groups, CI runners and per-user licensing. A container on a
+host sees the host's firmware, so detection falls through to a MAC address and then fails;
+that is deliberate. `Compute` is unchanged and remains the way to send a custom fingerprint.
+
+**2. Sources.** One source per fingerprint, never a hash of several, so replacing one
+component does not cost a seat. The result says which source was used (`Source`) and how
+strong it is (`Strength`).
+
+| Source label | Strength | Windows | macOS | Linux |
+|---|---|---|---|---|
+| `smbios-system-uuid` | `hardware` | default | - | **only when pinned**; the kernel file is root-only |
+| `smbios-serial` | `hardware` | default (system, then baseboard serial) | default (`IOPlatformSerialNumber`) | only when pinned; root-only |
+| `platform-uuid` | `hardware` | - | default (`IOPlatformUUID`) | - |
+| `boot-disk-serial` | `hardware` | default | - | default; readable by any user, but many VM disks have no serial |
+| `permanent-mac` | `hardware-weak` | default | - | default; changes with the NIC |
+| `os-machine-id` | `os-install` | opt-in (`MachineGuid`) | - | opt-in (`/etc/machine-id`) |
+
+The default order per platform is: Windows
+`smbios-system-uuid`, `smbios-serial`, `boot-disk-serial`, `permanent-mac`; macOS
+`platform-uuid`, `smbios-serial`; Linux `boot-disk-serial`, `permanent-mac`. The first
+usable source wins. None of these needs administrator rights or root, except the two
+Linux SMBIOS files. If no source is usable, `NoUsableFingerprintSourceException.Tried`
+lists every source with its reason (`not-on-this-platform`, `permission-denied`,
+`missing`, `placeholder` or `io-error`); there is never a silent fallback.
+Detection never starts a process (`wmic`, `ioreg`, `dmidecode`) and never touches the network.
+
+**3. Root Linux services.** The default order never reads the SMBIOS UUID, so that a root
+run and a user run of the same program agree. A service that runs as root and wants it
+pins it:
+
+```csharp
+var fingerprint = MachineFingerprint.Detect(accountId, new HardwareFingerprintOptions
+{
+    Sources = [HardwareFingerprintSource.SmbiosSystemUuid],
+});
+```
+
+**4. Pin what you first detected.** On first activation, store `fingerprint.SourceLabel` in
+your configuration; afterwards detect with `Sources = [thatSource]`. A disk that later
+gains a serial then cannot silently change the fingerprint. This does not weaken clone
+resistance: the value is re-read from the hardware every time.
+
+**5. OS-install ids are refused by default.** `/etc/machine-id` and `MachineGuid` are copied
+by a plain disk image, so two clones would share one fingerprint and one seat. They are
+used only with `AllowOsInstallIds = true`, and the result then reports `Strength ==
+OsInstall`. Pinning `os-machine-id` without the opt-in is an `ArgumentException`.
+
+**6. Offline caveat.** A cached `.machine` file lets a clone keep running offline until its
+`exp`, and the server never learns of it. Check machine files out with a bounded `ttl`
+(for example 7 to 30 days).
+
+**7. Detection blocks.** It is a few milliseconds of local reads. From a UI thread or an
+async request path, run it on the thread pool: `await Task.Run(() => client.DetectFingerprint())`.
+
+**8. Privacy.** Only a SHA-256 leaves the machine, namespaced by your account UUID: the same
+machine has the same fingerprint across all of one vendor's products and a different one for
+every other vendor. The raw serial, UUID or MAC is not logged, not stored, not cached on
+disk and not in any exception message or `ToString()`; the result prints its source and
+strength only. A slug is refused as the namespace (`InvalidFingerprintNamespaceException`):
+pass the account UUID, to `Detect` directly or through `client.DetectFingerprint(accountId)`.
+
+Activation records `metadata.fingerprint` (`{"scheme", "source", "strength"}`) on the machine so
+the server can see how strong a fingerprint is. That key is **reserved**: the SDK refuses a
+request whose own metadata already contains it, and writes `{"scheme":"custom"}` for a string
+fingerprint. This is advisory: a patched client can send any string, and only a hardware-attested
+key (a separate, future option) closes that.
+
+`samples/HardwareFingerprint` prints `<fingerprint hex> <source label>` and nothing else.
 
 ### Reads
 

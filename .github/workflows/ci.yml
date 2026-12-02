@@ -79,6 +79,13 @@ jobs:
           /p:ThresholdType=line
           /p:ThresholdStat=total
 
+      # Hardware fingerprint smoke (§7.2): detect twice through the example program. It either prints
+      # the same value both times or exits 1 with a reason per source; it never crashes. Runs on all
+      # three OSes (the Linux runner is unprivileged, so this is the non-root path).
+      - name: Hardware fingerprint smoke
+        shell: bash
+        run: scripts/hardware-fingerprint-smoke.sh dotnet run --no-build -c Release --project samples/HardwareFingerprint --
+
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@v7
         timeout-minutes: 10
@@ -95,3 +102,35 @@ jobs:
           # upload belongs to.
           slug: tamga-sh/tamga-dotnet
           fail_ci_if_error: false
+
+  # Trimming / Native AOT publish check for ONE target (ubuntu, net10.0, linux-x64). It publishes the
+  # HardwareFingerprint example with PublishAot and TreatWarningsAsErrors, so a trim or AOT warning in
+  # the [LibraryImport] bindings or anything else the detection path reaches fails the job, then runs the
+  # binary under the same smoke contract.
+  aot:
+    name: aot publish (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        timeout-minutes: 10
+        with:
+          fetch-depth: 0 # MinVer needs full history to find the nearest tag
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v6
+        timeout-minutes: 10
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Publish (Native AOT)
+        run: dotnet publish tests/Tamga.Sdk.AotCheck -c Release -r linux-x64 -o aot-out
+
+      - name: Smoke the AOT binary
+        run: scripts/hardware-fingerprint-smoke.sh ./aot-out/Tamga.Sdk.AotCheck

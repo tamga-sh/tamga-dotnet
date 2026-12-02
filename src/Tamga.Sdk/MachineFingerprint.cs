@@ -19,11 +19,13 @@ namespace Tamga.Sdk;
 /// re-activated every install in the field.
 /// </para>
 /// <para>
-/// <b>What this deliberately does NOT do: read hardware identifiers.</b> There is no
-/// <c>FromThisMachine()</c> here and there should not be. What identifies a machine is a product
-/// decision, not a library's — a cloned VM template shares its identifiers, a container has none,
-/// a replaced motherboard changes them — and no default is right for both a desktop app and a
-/// Kubernetes sidecar. Choose the components yourself; this type only pins how they combine.
+/// <b>Compute never reads hardware.</b> It only pins how components you chose combine. What
+/// identifies a machine is a product decision: a cloned VM template shares its identifiers, a
+/// container has none, a replaced motherboard changes them, and no default is right for both a
+/// desktop app and a Kubernetes sidecar. To fingerprint the machine's own hardware use
+/// <see cref="Detect(Guid, HardwareFingerprintOptions?)"/>, which reads exactly one source per
+/// fingerprint and records which. Use <c>Compute</c> for a deployment id, a per-user id, or any
+/// environment without stable hardware, and send the result as a "custom" fingerprint.
 /// </para>
 /// <para>
 /// <b>The algorithm</b>, identical in all eight Tamga SDKs:
@@ -72,7 +74,7 @@ namespace Tamga.Sdk;
 /// });
 /// </code>
 /// </example>
-public static class MachineFingerprint
+public static partial class MachineFingerprint
 {
     /// <summary>The domain-separating prefix of every canonical string, <c>"tamga-fingerprint-v1"</c>.</summary>
     /// <remarks>
