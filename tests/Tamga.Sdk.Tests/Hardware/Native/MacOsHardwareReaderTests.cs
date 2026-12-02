@@ -48,4 +48,25 @@ public class MacOsHardwareReaderTests
         Assert.Equal(HardwareFingerprintSource.PlatformUuid, result.Source);
         Assert.Equal(HardwareFingerprintStrength.Hardware, result.Strength);
     }
+
+    [MacOnlyFact]
+    public void ANativeFailure_MapsToExactlyOneReason_AndNeverRunsTheRule()
+    {
+        Func<byte[], SourceRead> rule = _ => throw new InvalidOperationException("the rule must not run on a failed read");
+
+        Assert.Equal("reason:io-error", HardwareVectors.Describe(MacOsHardwareReader.FromNative(MacOsNative.ReadFailure.NoService, null, rule)));
+        Assert.Equal("reason:missing", HardwareVectors.Describe(MacOsHardwareReader.FromNative(MacOsNative.ReadFailure.NoValue, null, rule)));
+        Assert.Equal("reason:missing", HardwareVectors.Describe(MacOsHardwareReader.FromNative(MacOsNative.ReadFailure.TooLarge, null, rule)));
+    }
+
+    [MacOnlyFact]
+    public void ABufferHandedToTheRule_IsWipedAfterwards()
+    {
+        var bytes = "SECRET-VALUE"u8.ToArray();
+
+        var read = MacOsHardwareReader.FromNative(MacOsNative.ReadFailure.None, bytes, static b => HardwareValueRules.Serial(b));
+
+        Assert.Equal("value:SECRET-VALUE", HardwareVectors.Describe(read));
+        Assert.All(bytes, b => Assert.Equal(0, b));
+    }
 }

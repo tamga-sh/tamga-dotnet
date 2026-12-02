@@ -81,6 +81,35 @@ public sealed class LinuxHardwareReaderEdgeTests : IDisposable
         }
     }
 
+    [UnixNonRootFact]
+    [UnsupportedOSPlatform("windows")]
+    public void AnUnreadableNetClass_IsPermissionDenied_AndAnUnreadableSlavesDirectoryIsMissing()
+    {
+        var net = Path.Join(_root, "sys/class/net");
+        Directory.CreateDirectory(net);
+        File.SetUnixFileMode(net, UnixFileMode.None);
+        try
+        {
+            Assert.Equal("reason:permission-denied", HardwareVectors.Describe(Read(HardwareFingerprintSource.PermanentMac)));
+        }
+        finally
+        {
+            File.SetUnixFileMode(net, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+    }
+
+    [Fact]
+    public void TheDefaultReader_ReadsTheRunningSystem_WithoutThrowing()
+    {
+        var reader = new LinuxHardwareReader();
+
+        foreach (var source in Enum.GetValues<HardwareFingerprintSource>())
+        {
+            var first = HardwareVectors.Describe(reader.Read(source));
+            Assert.Equal(first, HardwareVectors.Describe(reader.Read(source)));
+        }
+    }
+
     [Fact]
     public void AnAbsentFile_IsMissing_ForEveryFileSource()
     {

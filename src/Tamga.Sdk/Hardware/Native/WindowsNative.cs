@@ -29,9 +29,9 @@ internal static partial class WindowsNative
     // would add adapters the contract does not select, and neither is needed for the address.
     private const uint SkipAddressLists = 0x2 | 0x4 | 0x8;
 
+    private const int ErrorFileNotFound = 2;
+    private const int ErrorPathNotFound = 3;
     private const int ErrorAccessDenied = 5;
-    private const int ErrorInvalidFunction = 1;
-    private const int ErrorNotSupported = 50;
     private const int ErrorBufferOverflow = 111;
     private const int ErrorInsufficientBuffer = 122;
     private const int ErrorMoreData = 234;
@@ -70,7 +70,7 @@ internal static partial class WindowsNative
         var needed = GetSystemFirmwareTable(RawSmbiosProvider, 0, [], 0);
         if (needed == 0)
         {
-            failure = MapFirmwareError(Marshal.GetLastPInvokeError());
+            failure = MapError(Marshal.GetLastPInvokeError());
             return false;
         }
 
@@ -86,7 +86,7 @@ internal static partial class WindowsNative
         {
             System.Security.Cryptography.CryptographicOperations.ZeroMemory(buffer);
             failure = written == 0
-                ? MapFirmwareError(Marshal.GetLastPInvokeError())
+                ? MapError(Marshal.GetLastPInvokeError())
                 : new Failure(HardwareFingerprintUnavailableReason.IoError, null);
             return false;
         }
@@ -248,20 +248,13 @@ internal static partial class WindowsNative
         return false;
     }
 
-    private static Failure MapFirmwareError(int error) => error switch
-    {
-        // The firmware exposes no SMBIOS table: the machine simply has no value.
-        ErrorInvalidFunction or ErrorNotSupported or ErrorNotFound =>
-            new Failure(HardwareFingerprintUnavailableReason.Missing, null),
-        _ => MapError(error),
-    };
-
+    // Contract 3.3: a file or object that does not exist is `missing`, an access refusal is
+    // `permission-denied`, and any other error is `io-error` carrying the OS error code.
     private static Failure MapError(int error) => error switch
     {
-        ErrorAccessDenied => new Failure(HardwareFingerprintUnavailableReason.PermissionDenied, null),
-        // A volume or driver that does not implement the request has no such value.
-        ErrorInvalidFunction or ErrorNotSupported =>
+        ErrorFileNotFound or ErrorPathNotFound or ErrorNotFound =>
             new Failure(HardwareFingerprintUnavailableReason.Missing, null),
+        ErrorAccessDenied => new Failure(HardwareFingerprintUnavailableReason.PermissionDenied, null),
         _ => new Failure(HardwareFingerprintUnavailableReason.IoError, error),
     };
 }

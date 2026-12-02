@@ -20,13 +20,17 @@ internal sealed class MacOsHardwareReader : IHardwareSourceReader
     private static SourceRead ReadProperty(string property, Func<byte[], SourceRead> rule)
     {
         var failure = MacOsNative.TryReadPlatformString(property, out var utf8);
+        return FromNative(failure, utf8, rule);
+    }
+
+    /// <summary>Maps one native read onto a source result, wiping the bytes either way.</summary>
+    internal static SourceRead FromNative(MacOsNative.ReadFailure failure, byte[]? utf8, Func<byte[], SourceRead> rule)
+    {
         if (failure != MacOsNative.ReadFailure.None || utf8 is null)
         {
-            return failure switch
-            {
-                MacOsNative.ReadFailure.NoService => SourceRead.Fail(HardwareFingerprintUnavailableReason.IoError),
-                _ => SourceRead.Fail(HardwareFingerprintUnavailableReason.Missing),
-            };
+            return failure == MacOsNative.ReadFailure.NoService
+                ? SourceRead.Fail(HardwareFingerprintUnavailableReason.IoError)
+                : SourceRead.Fail(HardwareFingerprintUnavailableReason.Missing);
         }
 
         try
