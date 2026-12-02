@@ -160,6 +160,83 @@ public sealed class LinuxHardwareReaderEdgeTests : IDisposable
         Assert.Equal("value:MOUNTS-700", HardwareVectors.Describe(Read(HardwareFingerprintSource.BootDiskSerial)));
     }
 
+    [Theory]
+    [InlineData("../../etc")]
+    [InlineData("8:0/../../x")]
+    [InlineData("8:")]
+    [InlineData(":0")]
+    [InlineData("8:0:1")]
+    [InlineData("8 :0")]
+    [InlineData("0x8:0")]
+    [InlineData("-1:0")]
+    [InlineData("12345678901:0")]
+    [InlineData("\u0663:\u0664")]
+    [InlineData("8:0\0")]
+    public void AMalformedRootMountDevice_IsMissing_AndNeverBuildsAPathFromIt(string device)
+    {
+        // A canary where a traversal would land: it must never be read.
+        Put("sys/dev/block/canary", "x"u8.ToArray());
+        Put("proc/self/mountinfo", System.Text.Encoding.UTF8.GetBytes($"28 1 {device} / / rw - ext4 /dev/sda rw\n"));
+
+        Assert.Equal("reason:missing", HardwareVectors.Describe(Read(HardwareFingerprintSource.BootDiskSerial)));
+    }
+
+    [UnixOnlyTheory]
+    [InlineData("8:0/../x")]
+    [InlineData("../../x:1")]
+    [InlineData("8:")]
+    [InlineData("8:0:1")]
+    [InlineData("8 : 0")]
+    [InlineData("\u0663:\u0664")]
+    [InlineData("")]
+    public void AMalformedDiskDevFile_IsMissing_AndNeverBuildsAUdevPathFromIt(string dev)
+    {
+        var disk = "sys/devices/pci0000:00/block/sda";
+        Directory.CreateDirectory(Path.Join(_root, disk));
+        File.WriteAllText(Path.Join(_root, disk, "dev"), dev);
+        Directory.CreateDirectory(Path.Join(_root, "sys/dev/block"));
+        File.CreateSymbolicLink(Path.Join(_root, "sys/dev/block/8:0"), "../../devices/pci0000:00/block/sda");
+        Put("proc/self/mountinfo", "28 1 8:0 / / rw - ext4 /dev/sda rw\n"u8.ToArray());
+        // The udev file a lenient parser might reach: it carries a usable serial, which must NOT be returned.
+        Put("run/udev/data/b8:0", "E:ID_SERIAL_SHORT=SHOULD-NOT-BE-REACHED\n"u8.ToArray());
+
+        Assert.Equal("reason:missing", HardwareVectors.Describe(Read(HardwareFingerprintSource.BootDiskSerial)));
+    }
+
+    private void BuildNvmeRoot(bool withNvmeSerial)
+    {
+        var disk = "sys/devices/pci0000:00/nvme/nvme0/nvme0n1";
+        Directory.CreateDirectory(Path.Join(_root, disk));
+        File.WriteAllText(Path.Join(_root, disk, "dev"), "259:0\n");
+        Directory.CreateDirectory(Path.Join(_root, "sys/dev/block"));
+        File.CreateSymbolicLink(Path.Join(_root, "sys/dev/block/259:0"), "../../devices/pci0000:00/nvme/nvme0/nvme0n1");
+        Put("proc/self/mountinfo", "28 1 259:0 / / rw - ext4 /dev/nvme0n1 rw\n"u8.ToArray());
+        if (withNvmeSerial)
+        {
+            Put("sys/class/nvme/nvme0/serial", "NVME-SN-77  \n"u8.ToArray());
+        }
+    }
+
+    [UnixNonRootFact]
+    [UnsupportedOSPlatform("windows")]
+    public void AnUnreadableUdevFile_FallsThroughToTheNvmeSerial_OrReportsPermissionDenied()
+    {
+        BuildNvmeRoot(withNvmeSerial: true);
+        var udev = Put("run/udev/data/b259:0", "E:ID_SERIAL_SHORT=NOT-READABLE\n"u8.ToArray());
+        File.SetUnixFileMode(udev, UnixFileMode.None);
+        try
+        {
+            Assert.Equal("value:NVME-SN-77", HardwareVectors.Describe(Read(HardwareFingerprintSource.BootDiskSerial)));
+
+            File.Delete(Path.Join(_root, "sys/class/nvme/nvme0/serial"));
+            Assert.Equal("reason:permission-denied", HardwareVectors.Describe(Read(HardwareFingerprintSource.BootDiskSerial)));
+        }
+        finally
+        {
+            File.SetUnixFileMode(udev, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        }
+    }
+
     [UnixNonRootFact]
     [UnsupportedOSPlatform("windows")]
     public void AnUnreadableSlavesDirectory_IsMissing_NotAnException()

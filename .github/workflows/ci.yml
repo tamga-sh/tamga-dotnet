@@ -127,7 +127,9 @@ jobs:
         uses: actions/setup-dotnet@v6
         timeout-minutes: 10
         with:
-          dotnet-version: 10.0.x
+          # Pinned, not a floating band: the ILCompiler bundled with SDKs before 10.0.14 carries
+          # GHSA-p3jp-9v83-76w9 and NuGet audit refuses it. 10.0.404 is the SDK this job was verified with.
+          dotnet-version: 10.0.404
 
       - name: Publish (Native AOT)
         run: dotnet publish tests/Tamga.Sdk.AotCheck -c Release -r linux-x64 -o aot-out

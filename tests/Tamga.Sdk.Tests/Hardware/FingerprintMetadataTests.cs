@@ -128,6 +128,29 @@ public class FingerprintMetadataTests
     }
 
     [Fact]
+    public void TheCallersRequest_IsNeverMutated_ByEitherPath_AndTheStampIsBoundToTheValueItWasMadeFor()
+    {
+        var caller = new Dictionary<string, JsonElement> { ["plan"] = JsonSerializer.SerializeToElement("pro") };
+        var fingerprint = Detected();
+        var request = new CreateMachineRequest { Fingerprint = fingerprint.Value, LicenseId = LicenseId, Metadata = caller };
+
+        var stamped = FingerprintMetadata.ForDetected(request, fingerprint);
+        var custom = FingerprintMetadata.ForCustom(request);
+
+        Assert.NotSame(request, stamped);
+        Assert.NotSame(caller, stamped.Metadata);
+        Assert.NotSame(caller, custom.Metadata);
+        Assert.Same(caller, request.Metadata);
+        Assert.Equal(["plan"], caller.Keys);
+        Assert.Equal(fingerprint.Value, request.Fingerprint);
+
+        // Editing the request afterwards cannot change what the stamp says: a different value is refused.
+        var edited = request with { Fingerprint = "someone-elses-fingerprint" };
+        Assert.Throws<ArgumentException>(() => FingerprintMetadata.ForDetected(edited, fingerprint));
+        Assert.Equal("boot-disk-serial", stamped.Metadata!["fingerprint"].GetProperty("source").GetString());
+    }
+
+    [Fact]
     public void TheReservedKey_IsRefused_OnBothPaths_NeverOverwrittenOrDropped()
     {
         var caller = new Dictionary<string, JsonElement> { ["fingerprint"] = JsonSerializer.SerializeToElement("mine") };

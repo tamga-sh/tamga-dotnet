@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
 using System.Text;
 using Xunit;
 
@@ -286,4 +287,25 @@ public class WindowsStructsTests
     [Fact]
     public void TheAdapterFormatting_NeverShowsTheAddress() =>
         Assert.DoesNotContain("1A", new WindowsStructs.Adapter("{A}"u8.ToArray(), 6, MacA).ToString(), StringComparison.OrdinalIgnoreCase);
+
+    [Fact]
+    [SupportedOSPlatform("windows")]
+    public void EveryCopiedAddress_IsWipedAfterTheSelection_WhateverTheOutcome()
+    {
+        var chosen = new WindowsStructs.Adapter("{A}"u8.ToArray(), 6, [1, 2, 3, 4, 5, 6]);
+        var other = new WindowsStructs.Adapter("{B}"u8.ToArray(), 6, [6, 5, 4, 3, 2, 1]);
+        var ignored = new WindowsStructs.Adapter("{C}"u8.ToArray(), 24, [9, 9, 9, 9, 9, 9]);
+
+        var read = WindowsHardwareReader.SelectAndWipe([chosen, other, ignored]);
+
+        Assert.Equal("value:01:02:03:04:05:06", HardwareVectors.Describe(read));
+        foreach (var adapter in new[] { chosen, other, ignored })
+        {
+            Assert.All(adapter.Address, b => Assert.Equal(0, b));
+        }
+
+        var none = new WindowsStructs.Adapter("{D}"u8.ToArray(), 24, [7, 7, 7, 7, 7, 7]);
+        Assert.Equal("reason:missing", HardwareVectors.Describe(WindowsHardwareReader.SelectAndWipe([none])));
+        Assert.All(none.Address, b => Assert.Equal(0, b));
+    }
 }

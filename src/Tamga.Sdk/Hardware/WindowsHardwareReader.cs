@@ -82,6 +82,12 @@ internal sealed class WindowsHardwareReader : IHardwareSourceReader
             return SourceRead.Fail(failure.Reason, failure.OsErrorCode);
         }
 
+        return SelectAndWipe(adapters);
+    }
+
+    /// <summary>The <c>permanent-mac</c> result for a listed set of adapters; every copied address is wiped afterwards, whatever the outcome.</summary>
+    internal static SourceRead SelectAndWipe(List<WindowsStructs.Adapter> adapters)
+    {
         try
         {
             return WindowsStructs.SelectPermanentMac(adapters) is { } mac && HardwareValueRules.NormaliseMacBytes(mac) is { } text

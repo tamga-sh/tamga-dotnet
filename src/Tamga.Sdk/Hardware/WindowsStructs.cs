@@ -169,12 +169,14 @@ internal static class WindowsStructs
                 result.Add(new Adapter(name, head.IfType, address[..declared].ToArray()));
             }
 
-            if (head.Next == 0)
+            var next = head.Next;
+            head = default; // the stack copy held the address too
+            if (next == 0)
             {
                 break;
             }
 
-            offset = head.Next - baseAddress;
+            offset = next - baseAddress;
         }
 
         return result;

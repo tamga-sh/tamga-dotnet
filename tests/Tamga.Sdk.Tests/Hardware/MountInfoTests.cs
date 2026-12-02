@@ -14,6 +14,19 @@ public class MountInfoTests
     }
 
     [Fact]
+    public void FieldsAreSplitOnTheAsciiSpaceOnly_ANonBreakingSpaceInAPathDoesNotHideTheRootLine()
+    {
+        // U+00A0 (and U+2003, U+3000, NEL) are Unicode whitespace; the kernel escapes only space, tab,
+        // newline and backslash, so none of them separates fields.
+        Assert.Equal("8:1", Root("36 35 8:1 /a\u00A0b / rw - ext4 /dev/sda1 rw\n"));
+        Assert.Equal("8:1", Root("36 35 8:1 /a\u2003b / rw - ext4 /dev/sda1 rw\n"));
+        Assert.Equal("8:1", Root("36 35 8:1 /a\u3000b / rw - ext4 /dev/sda1 rw\n"));
+        Assert.Equal("8:1", Root("36 35 8:1 /a\u0085b / rw - ext4 /dev/sda1 rw\n"));
+        Assert.Equal("8:1", Root("36 35 8:1 /with\\040space / rw - ext4 /dev/sda1 rw\n"));
+        Assert.Null(Root("36 35 8:1 /x /\u00A0 rw - ext4 /dev/sda1 rw\n"));
+    }
+
+    [Fact]
     public void OnlyAnExactSlashMountPointCounts()
     {
         Assert.Null(Root("28 1 8:2 / /boot rw - ext4 /dev/sda1 rw\n29 1 8:3 /x /mnt rw - ext4 /dev/sda3 rw\n"));
