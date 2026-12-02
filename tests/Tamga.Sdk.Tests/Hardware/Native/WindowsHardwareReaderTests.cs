@@ -1,4 +1,5 @@
 using System.Runtime.Versioning;
+using System.Security;
 using Xunit;
 
 namespace Tamga.Sdk.Tests.Hardware.Native;
@@ -220,5 +221,48 @@ public class WindowsHardwareReaderTests
         {
             Assert.NotEqual(HardwareFingerprintUnavailableReason.NotOnThisPlatform, failure.Reason);
         }
+    }
+
+    [Fact]
+    [SupportedOSPlatform("windows")]
+    public void ARegistryRefusalIsPermissionDenied_AnIoErrorIsIoError_AndABugIsNotHandled()
+    {
+        Assert.Equal("reason:permission-denied", HardwareVectors.Describe(WindowsHardwareReader.FromRegistryException(new SecurityException("RAWSECRET"))!.Value));
+        Assert.Equal("reason:permission-denied", HardwareVectors.Describe(WindowsHardwareReader.FromRegistryException(new UnauthorizedAccessException("RAWSECRET"))!.Value));
+        Assert.Equal("reason:io-error", HardwareVectors.Describe(WindowsHardwareReader.FromRegistryException(new IOException("RAWSECRET"))!.Value));
+        Assert.Null(WindowsHardwareReader.FromRegistryException(new InvalidOperationException("RAWSECRET")));
+    }
+
+    [Fact]
+    [SupportedOSPlatform("windows")]
+    public void ANativeFailure_BecomesASourceResult_WithItsReasonAndOsCode()
+    {
+        var read = WindowsHardwareReader.FromFailure(new WindowsNative.Failure(HardwareFingerprintUnavailableReason.IoError, 31));
+
+        Assert.Equal("reason:io-error", HardwareVectors.Describe(read));
+        Assert.Equal(31, read.OsErrorCode);
+    }
+
+    [Theory]
+    [InlineData("C:\\Windows\\System32", "C:")]
+    [InlineData("D:\\WINNT", "D:")]
+    [InlineData("", null)]
+    [InlineData("C", null)]
+    [InlineData("\\\\server\\share", null)]
+    [InlineData("1:\\x", null)]
+    [InlineData(null, null)]
+    [SupportedOSPlatform("windows")]
+    public void TheSystemDrive_IsTheRootWithoutItsTrailingBackslash(string? systemDirectory, string? expected) =>
+        Assert.Equal(expected, WindowsHardwareReader.DriveOf(systemDirectory));
+
+    [WindowsOnlyFact]
+    public void AOneByteInitialBuffer_CanExhaustTheRetries_WithAnIoError_NeverAnException()
+    {
+        var root = Path.GetPathRoot(Environment.SystemDirectory)!.TrimEnd('\\');
+
+        var ok = WindowsNative.TryGetBootDiskSerial(root, out var serial, out var failure, initialReplyBytes: 1);
+
+        Assert.Equal(ok, serial is not null);
+        Assert.True(ok || failure.Reason is HardwareFingerprintUnavailableReason.IoError or HardwareFingerprintUnavailableReason.Missing or HardwareFingerprintUnavailableReason.PermissionDenied);
     }
 }

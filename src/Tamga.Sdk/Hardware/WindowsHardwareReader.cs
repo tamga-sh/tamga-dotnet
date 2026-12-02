@@ -38,7 +38,7 @@ internal sealed class WindowsHardwareReader : IHardwareSourceReader
     {
         if (!WindowsNative.TryGetSmbiosTable(out var table, out var failure) || table is null)
         {
-            return SourceRead.Fail(failure.Reason, failure.OsErrorCode);
+            return FromFailure(failure);
         }
 
         try
@@ -53,16 +53,14 @@ internal sealed class WindowsHardwareReader : IHardwareSourceReader
 
     private static SourceRead ReadBootDiskSerial()
     {
-        var root = Path.GetPathRoot(Environment.SystemDirectory);
-        var drive = root?.TrimEnd('\\');
-        if (string.IsNullOrEmpty(drive))
+        if (DriveOf(Environment.SystemDirectory) is not { } drive)
         {
             return SourceRead.Fail(HardwareFingerprintUnavailableReason.IoError);
         }
 
         if (!WindowsNative.TryGetBootDiskSerial(drive, out var serial, out var failure))
         {
-            return SourceRead.Fail(failure.Reason, failure.OsErrorCode);
+            return FromFailure(failure);
         }
 
         try
@@ -79,7 +77,7 @@ internal sealed class WindowsHardwareReader : IHardwareSourceReader
     {
         if (!WindowsNative.TryGetAdapters(out var adapters, out var failure) || adapters is null)
         {
-            return SourceRead.Fail(failure.Reason, failure.OsErrorCode);
+            return FromFailure(failure);
         }
 
         return SelectAndWipe(adapters);
@@ -135,13 +133,30 @@ internal sealed class WindowsHardwareReader : IHardwareSourceReader
             // DoNotExpandEnvironmentNames: a value holding %NAME% is read as it is stored, never expanded from the process environment.
             return FromRegistryValue(key?.GetValue(MachineGuidValue, null, RegistryValueOptions.DoNotExpandEnvironmentNames));
         }
-        catch (Exception ex) when (ex is SecurityException or UnauthorizedAccessException)
+        catch (Exception ex) when (FromRegistryException(ex) is not null)
         {
-            return SourceRead.Fail(HardwareFingerprintUnavailableReason.PermissionDenied);
-        }
-        catch (IOException)
-        {
-            return SourceRead.Fail(HardwareFingerprintUnavailableReason.IoError);
+            return FromRegistryException(ex)!.Value;
         }
     }
+
+    /// <summary>The registry failures that are a result rather than a bug: a refusal is <c>permission-denied</c>, an I/O error <c>io-error</c>; anything else is not handled (<see langword="null"/>).</summary>
+    internal static SourceRead? FromRegistryException(Exception exception) => exception switch
+    {
+        SecurityException or UnauthorizedAccessException => SourceRead.Fail(HardwareFingerprintUnavailableReason.PermissionDenied),
+        IOException => SourceRead.Fail(HardwareFingerprintUnavailableReason.IoError),
+        _ => null,
+    };
+
+    /// <summary>A native failure as a source result.</summary>
+    internal static SourceRead FromFailure(WindowsNative.Failure failure) => SourceRead.Fail(failure.Reason, failure.OsErrorCode);
+
+    /// <summary>
+    /// The drive designator (<c>C:</c>) of the system directory, or <see langword="null"/> when it does not
+    /// start with a drive letter. Spelled out rather than <c>Path.GetPathRoot</c>, which only understands
+    /// Windows paths on Windows, so the rule is the same (and testable) everywhere.
+    /// </summary>
+    internal static string? DriveOf(string? systemDirectory) =>
+        systemDirectory is { Length: >= 2 } && systemDirectory[1] == ':' && char.IsAsciiLetter(systemDirectory[0])
+            ? systemDirectory[..2]
+            : null;
 }
