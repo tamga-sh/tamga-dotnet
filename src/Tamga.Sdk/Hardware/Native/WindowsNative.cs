@@ -74,26 +74,18 @@ internal static partial class WindowsNative
     {
         table = null;
         var needed = GetSystemFirmwareTable(RawSmbiosProvider, 0, [], 0);
-        if (needed == 0)
+        if (FirmwareSizeFailure(needed, Marshal.GetLastPInvokeError()) is { } sizeFailure)
         {
-            failure = MapError(Marshal.GetLastPInvokeError());
-            return false;
-        }
-
-        if (needed > MaxBufferBytes)
-        {
-            failure = new Failure(HardwareFingerprintUnavailableReason.IoError, null);
+            failure = sizeFailure;
             return false;
         }
 
         var buffer = new byte[needed];
         var written = GetSystemFirmwareTable(RawSmbiosProvider, 0, buffer, needed);
-        if (written == 0 || written > needed)
+        if (FirmwareWriteFailure(written, needed, Marshal.GetLastPInvokeError()) is { } writeFailure)
         {
             System.Security.Cryptography.CryptographicOperations.ZeroMemory(buffer);
-            failure = written == 0
-                ? MapError(Marshal.GetLastPInvokeError())
-                : new Failure(HardwareFingerprintUnavailableReason.IoError, null);
+            failure = writeFailure;
             return false;
         }
 
@@ -210,13 +202,13 @@ internal static partial class WindowsNative
 
             var error = Marshal.GetLastPInvokeError();
             System.Security.Cryptography.CryptographicOperations.ZeroMemory(output);
-            if (error is not (ErrorMoreData or ErrorInsufficientBuffer) || size >= MaxBufferBytes)
+            if (!ShouldGrow(error, size))
             {
                 failure = MapError(error);
                 return null;
             }
 
-            size = Math.Min(size * 4, MaxBufferBytes);
+            size = GrownSize(size);
         }
 
         failure = new Failure(HardwareFingerprintUnavailableReason.IoError, null);
@@ -238,24 +230,19 @@ internal static partial class WindowsNative
             {
                 var status = GetAdaptersAddresses(0, SkipAddressLists, 0, buffer, ref size);
 
-                if (status == 0)
+                switch (ClassifyAdapters(status, size))
                 {
-                    adapters = WindowsStructs.Adapters(buffer, baseAddress);
-                    failure = default;
-                    return true;
-                }
-
-                if (status == ErrorNoData)
-                {
-                    // No eligible adapter at all is not a failure of the call: there is no value.
-                    failure = new Failure(HardwareFingerprintUnavailableReason.Missing, null);
-                    return false;
-                }
-
-                if (status != ErrorBufferOverflow || size > MaxBufferBytes)
-                {
-                    failure = MapError((int)status);
-                    return false;
+                    case AdaptersOutcome.Done:
+                        adapters = WindowsStructs.Adapters(buffer, baseAddress);
+                        failure = default;
+                        return true;
+                    case AdaptersOutcome.NoData:
+                        // No eligible adapter at all is not a failure of the call: there is no value.
+                        failure = new Failure(HardwareFingerprintUnavailableReason.Missing, null);
+                        return false;
+                    case AdaptersOutcome.Failed:
+                        failure = MapError((int)status);
+                        return false;
                 }
             }
             finally
@@ -268,9 +255,42 @@ internal static partial class WindowsNative
         return false;
     }
 
+    /// <summary>What <c>GetAdaptersAddresses</c> answered: done, no adapter, "grow the buffer and ask again", or a failure.</summary>
+    internal enum AdaptersOutcome
+    {
+        Done,
+        NoData,
+        Grow,
+        Failed,
+    }
+
+    internal static AdaptersOutcome ClassifyAdapters(uint status, uint requestedSize) =>
+        status == 0 ? AdaptersOutcome.Done
+        : status == ErrorNoData ? AdaptersOutcome.NoData
+        : status == ErrorBufferOverflow && requestedSize <= MaxBufferBytes ? AdaptersOutcome.Grow
+        : AdaptersOutcome.Failed;
+
+    /// <summary>A reply buffer is grown and the ioctl retried only when the driver said the buffer was too small and the cap is not reached.</summary>
+    internal static bool ShouldGrow(int error, int size) =>
+        error is ErrorMoreData or ErrorInsufficientBuffer && size < MaxBufferBytes;
+
+    internal static int GrownSize(int size) => Math.Min(size * 4, MaxBufferBytes);
+
+    /// <summary>The size query of the firmware table: 0 is a failure (mapped), and so is a table larger than any SMBIOS table can be.</summary>
+    internal static Failure? FirmwareSizeFailure(uint needed, int lastError) =>
+        needed == 0 ? MapError(lastError)
+        : needed > MaxBufferBytes ? new Failure(HardwareFingerprintUnavailableReason.IoError, null)
+        : null;
+
+    /// <summary>The data query of the firmware table: 0 is a failure (mapped), and so is more bytes than the size query promised.</summary>
+    internal static Failure? FirmwareWriteFailure(uint written, uint needed, int lastError) =>
+        written == 0 ? MapError(lastError)
+        : written > needed ? new Failure(HardwareFingerprintUnavailableReason.IoError, null)
+        : null;
+
     // Contract 3.3: a file or object that does not exist is `missing`, an access refusal is
     // `permission-denied`, and any other error is `io-error` carrying the OS error code.
-    private static Failure MapError(int error) => error switch
+    internal static Failure MapError(int error) => error switch
     {
         ErrorFileNotFound or ErrorPathNotFound or ErrorNotFound =>
             new Failure(HardwareFingerprintUnavailableReason.Missing, null),
