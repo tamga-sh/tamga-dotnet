@@ -8,3 +8,7 @@
 # Server-issued crypto fixtures — byte-exact, never line-ending-normalized.
 # See tests/Tamga.Sdk.Tests/Fixtures/MachineFiles/PROVENANCE.md.
 tests/Tamga.Sdk.Tests/Fixtures/MachineFiles/*.machine -text
+
+# Shared hardware-fingerprint vectors — byte-exact copies, hashed by MANIFEST.sha256.
+# See tests/Tamga.Sdk.Tests/Fixtures/HardwareFingerprint/PROVENANCE.md.
+tests/Tamga.Sdk.Tests/Fixtures/HardwareFingerprint/** -text

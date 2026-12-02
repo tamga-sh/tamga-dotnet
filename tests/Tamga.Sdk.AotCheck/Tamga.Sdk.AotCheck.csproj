@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Publishes the HardwareFingerprint sample as a trimmed, Native AOT binary so CI proves the
+    hardware-detection path (the [LibraryImport] bindings and everything else it reaches) is trimming-
+    and AOT-safe. It is not in Tamga.sln: it is only meaningful under `dotnet publish -r <rid>`.
+    TreatWarningsAsErrors is on, so an IL2xxx/IL3xxx warning in anything this program reaches fails
+    the publish instead of scrolling past. The rest of the library (reflection-based JSON for the
+    HTTP surface) is deliberately not part of this claim: the program never calls it.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <PublishAot>true</PublishAot>
+    <TrimmerSingleWarn>false</TrimmerSingleWarn>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <IsPackable>false</IsPackable>
+    <RootNamespace>Tamga.Sdk.AotCheck</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="../../samples/HardwareFingerprint/Program.cs" Link="Program.cs" />
+    <ProjectReference Include="../../src/Tamga.Sdk/Tamga.Sdk.csproj" />
+  </ItemGroup>
+
+</Project>

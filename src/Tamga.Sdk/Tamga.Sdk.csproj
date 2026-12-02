@@ -21,6 +21,9 @@
       offline-proof canonical JSON byte-identical to serde_json — see the
       escaping notes on CanonicalJson. Do not use this flag as licence to add
       pointer code elsewhere.
+      Also required by the code the [LibraryImport] source generator emits for
+      Hardware/Native/WindowsNative.cs and MacOsNative.cs (the generated stubs
+      are unsafe; the hand-written code in those files is not).
     -->
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <RootNamespace>Tamga.Sdk</RootNamespace>

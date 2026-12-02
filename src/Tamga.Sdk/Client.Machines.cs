@@ -139,7 +139,16 @@ public sealed partial class TamgaClient
         CreateMachineRequest request,
         Scope? scope,
         bool deleteOnOverLimit = true,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        // async on purpose: a null request or a reserved metadata key faults the returned task, as every
+        // other failure of this method does, instead of throwing at the call site.
+        await ActivateCoreAsync(FingerprintMetadata.ForCustom(request), scope, deleteOnOverLimit, cancellationToken).ConfigureAwait(false);
+
+    private async Task<(Machine Machine, ValidationResult Validation)> ActivateCoreAsync(
+        CreateMachineRequest request,
+        Scope? scope,
+        bool deleteOnOverLimit,
+        CancellationToken cancellationToken)
     {
         // A create-time limit rejection propagates as-is: no machine row was written, so running
         // the validate/delete rollback below would delete nothing and only obscure the cause.
@@ -622,7 +631,15 @@ public sealed partial class TamgaClient
         CreateMachineRequest request,
         Scope? scope,
         bool deleteOnOverLimit = true,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        // async on purpose: see ActivateMachineAsync.
+        await ActivateIdempotentCoreAsync(FingerprintMetadata.ForCustom(request), scope, deleteOnOverLimit, cancellationToken).ConfigureAwait(false);
+
+    private async Task<MachineActivation> ActivateIdempotentCoreAsync(
+        CreateMachineRequest request,
+        Scope? scope,
+        bool deleteOnOverLimit,
+        CancellationToken cancellationToken)
     {
         Machine machine;
         var alreadyActivated = false;
