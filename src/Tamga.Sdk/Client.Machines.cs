@@ -416,12 +416,35 @@ public sealed partial class TamgaClient
     /// </para>
     /// </remarks>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="pageNumber"/> or <paramref name="pageSize"/> is less than 1.</exception>
-    public async Task<OffsetPage<Machine>> ListMachinesAsync(
+    public Task<OffsetPage<Machine>> ListMachinesAsync(
         int? pageNumber = null,
         int? pageSize = null,
         string? search = null,
         Guid? licenseId = null,
         CancellationToken cancellationToken = default)
+        => ListMachinesCoreAsync(pageNumber, pageSize, search, licenseId, fingerprintStrengths: null, cancellationToken);
+
+    /// <summary>
+    /// <c>GET /machines</c> with every filter in one <see cref="ListMachinesOptions"/>, including
+    /// <see cref="ListMachinesOptions.FingerprintStrengths"/> (<c>filter[fingerprint_strength]</c>).
+    /// Everything else, including the account-wide-unless-<c>licenseId</c> caveat and OFFSET
+    /// pagination, is as for
+    /// <see cref="ListMachinesAsync(int?, int?, string?, Guid?, CancellationToken)"/>.
+    /// </summary>
+    /// <param name="options">The filters and paging to apply.</param>
+    /// <param name="cancellationToken">Cancels the request.</param>
+    /// <exception cref="ArgumentOutOfRangeException"><see cref="ListMachinesOptions.PageNumber"/> or <see cref="ListMachinesOptions.PageSize"/> is less than 1.</exception>
+    public Task<OffsetPage<Machine>> ListMachinesAsync(ListMachinesOptions options, CancellationToken cancellationToken = default)
+        => ListMachinesCoreAsync(
+            options.PageNumber, options.PageSize, options.Search, options.LicenseId, options.FingerprintStrengths, cancellationToken);
+
+    private async Task<OffsetPage<Machine>> ListMachinesCoreAsync(
+        int? pageNumber,
+        int? pageSize,
+        string? search,
+        Guid? licenseId,
+        IReadOnlyCollection<FingerprintStrength>? fingerprintStrengths,
+        CancellationToken cancellationToken)
     {
         if (pageNumber is < 1)
         {
@@ -451,6 +474,14 @@ public sealed partial class TamgaClient
         if (licenseId is { } license)
         {
             parts.Add($"filter%5Blicense%5D={license}");
+        }
+
+        // One comma-separated value, never repeated parameters: that is the server's CSV filter. The
+        // commas stay literal, and a level's own text is escaped so an unknown one cannot inject.
+        if (fingerprintStrengths is { Count: > 0 })
+        {
+            var csv = string.Join(',', fingerprintStrengths.Select(s => Uri.EscapeDataString(s.Value)));
+            parts.Add($"filter%5Bfingerprint_strength%5D={csv}");
         }
 
         var doc = await _transport.SendJsonApiListAsync<MachineAttributes>(

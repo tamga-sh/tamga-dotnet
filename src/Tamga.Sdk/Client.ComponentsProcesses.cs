@@ -153,7 +153,7 @@ public sealed partial class TamgaClient
     /// <param name="cancellationToken">Cancels the request.</param>
     /// <remarks>
     /// <para>
-    /// KEYSET, like the component listing and unlike <see cref="ListMachinesAsync"/> — the server
+    /// KEYSET, like the component listing and unlike <see cref="ListMachinesAsync(int?, int?, string?, Guid?, CancellationToken)"/> — the server
     /// emits no <c>meta.page</c> here, so the cursor is synthesized from the last item of a full
     /// page and there is no total to read. See <see cref="OffsetPage{T}"/> for why the two shapes
     /// are kept apart.

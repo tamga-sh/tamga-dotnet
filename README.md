@@ -275,6 +275,53 @@ key (a separate, future option) closes that.
 `HardwareFingerprint` first parameter. Cast the request to keep such a call compiling, for example
 `(CreateMachineRequest)null!`.
 
+### Reading how the server rated a fingerprint
+
+The server records the descriptor above on the machine and rates it **itself**, from the
+source label alone, so a patched client cannot talk its way up. Read it back:
+
+```csharp
+using Tamga.Sdk;
+using Tamga.Sdk.Models;
+
+var machine = await client.GetMachineAsync(machineId);
+
+// "tamga-hw-v1" / "custom" / null, then the source label, then the server's rating.
+Console.WriteLine($"{machine.FingerprintScheme} {machine.FingerprintSource} {machine.FingerprintStrength}");
+if (machine.FingerprintBelowMinimum)
+{
+    // The policy asked for a stronger fingerprint than this machine has. Warn-only:
+    // the machine is still activated and validates.
+}
+
+// The weak machines of one license, whatever their policy says.
+var weak = await client.ListMachinesAsync(new ListMachinesOptions
+{
+    LicenseId = licenseId,
+    FingerprintStrengths =
+    [
+        FingerprintStrength.HardwareWeak,
+        FingerprintStrength.OsInstall,
+        FingerprintStrength.Custom,
+        FingerprintStrength.Unreported,
+    ],
+});
+```
+
+`FingerprintStrength` is `Hardware`, `HardwareWeak`, `OsInstall`, `Custom` or `Unreported`
+(wire strings `HARDWARE`, `HARDWARE_WEAK`, `OS_INSTALL`, `CUSTOM`, `UNREPORTED`, from `.Value`).
+It is a value type over the wire string rather than an `enum`, so a level a newer server adds
+keeps its text (`IsKnown == false`) and never makes a machine undecodable; `default` is
+`Unreported`. It is **not** `HardwareFingerprintStrength`, the lower-case label this SDK
+*claims* in `metadata.fingerprint`: the server ignores that claim and rates from the source.
+There is deliberately no ordering; `FingerprintBelowMinimum` is the server's verdict against the
+policy's *current* minimum. A policy's weakest accepted level is `Policy.FingerprintMinStrength`
+(`null` = no minimum). Machines created before the server tracked this, and every response from
+an older server, read as `Unreported` with no scheme and no source. A signed `.machine` file
+carries the same four attributes when the server that issued it knew them. The strengths in
+`ListMachinesOptions.FingerprintStrengths` go out as one comma-separated
+`filter[fingerprint_strength]`; an empty list sends nothing.
+
 ### Reads
 
 | Call | Route |

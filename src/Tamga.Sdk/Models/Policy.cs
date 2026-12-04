@@ -486,6 +486,20 @@ public sealed record Policy
     public int? MaxUsers { get; init; }
 
     /// <summary>
+    /// The weakest machine fingerprint this policy's vendor wants to see, or <see langword="null"/>
+    /// (the default) for no minimum. The server stores only <c>HARDWARE</c>, <c>HARDWARE_WEAK</c> or
+    /// <c>OS_INSTALL</c> here; a minimum of <c>CUSTOM</c> or <c>UNREPORTED</c> would flag nothing.
+    /// </summary>
+    /// <remarks>
+    /// <b>Warn-only.</b> A machine below it is still activated and still validates; it is flagged by
+    /// <see cref="Machine.FingerprintBelowMinimum"/> and by a <c>machine.fingerprint.weak</c> webhook
+    /// raised at activation. Absent from a response of a server that predates it, which reads as
+    /// <see langword="null"/>.
+    /// </remarks>
+    [JsonPropertyName("fingerprint_min_strength")]
+    public FingerprintStrength? FingerprintMinStrength { get; init; }
+
+    /// <summary>
     /// The maximum memory allowed under this policy. Always <see langword="null"/> today: enforced
     /// server-side but never projected by the policy serializer — see type-level remarks for why
     /// this is modelled anyway rather than removed.
