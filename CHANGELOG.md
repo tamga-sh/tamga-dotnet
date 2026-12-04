@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.5.0](https://github.com/tamga-sh/tamga-dotnet/compare/v2.4.0...v2.5.0) (2026-12-04)
+
+
+### Features
+
+* **machines:** read how the server rated a machine fingerprint ([#63](https://github.com/tamga-sh/tamga-dotnet/issues/63)) ([8b8a5df](https://github.com/tamga-sh/tamga-dotnet/commit/8b8a5df2fdf83949656dc2ceb99a15bb4baa9550))
+
 ## [2.4.0](https://github.com/tamga-sh/tamga-dotnet/compare/v2.3.1...v2.4.0) (2026-12-02)
 
 
