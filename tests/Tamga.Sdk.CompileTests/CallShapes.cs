@@ -76,6 +76,28 @@ internal static class CallShapes
         _ = await client.ActivateMachineIdempotentAsync(fingerprint, request, scope, true, ct);
     }
 
+    /// <summary>The 2.4.0 shapes of ListMachinesAsync (the options overload added later must not capture any of them).</summary>
+    internal static async Task ListMachines(TamgaClient client, Guid license, CancellationToken ct)
+    {
+        _ = await client.ListMachinesAsync();
+        _ = await client.ListMachinesAsync(2);
+        _ = await client.ListMachinesAsync(null);
+        _ = await client.ListMachinesAsync(2, 50);
+        _ = await client.ListMachinesAsync(null, null, "needle");
+        _ = await client.ListMachinesAsync(null, null, null, license);
+        _ = await client.ListMachinesAsync(null, null, null, null, ct);
+        _ = await client.ListMachinesAsync(pageNumber: 1, pageSize: 10, search: null, licenseId: license, cancellationToken: ct);
+        _ = await client.ListMachinesAsync(licenseId: license);
+        _ = await client.ListMachinesAsync(cancellationToken: ct);
+    }
+
+    /// <summary>The options overload.</summary>
+    internal static async Task ListMachinesWithOptions(TamgaClient client, CancellationToken ct)
+    {
+        _ = await client.ListMachinesAsync(new ListMachinesOptions());
+        _ = await client.ListMachinesAsync(new ListMachinesOptions { FingerprintStrengths = [FingerprintStrength.Custom] }, ct);
+    }
+
     /// <summary>The detection entry points.</summary>
     internal static void Detect(TamgaClient client, Guid account)
     {

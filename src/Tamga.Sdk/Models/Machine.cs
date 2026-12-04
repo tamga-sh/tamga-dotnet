@@ -134,6 +134,45 @@ public sealed record MachineAttributes
     [JsonPropertyName("disk")]
     public long? Disk { get; init; }
 
+    /// <summary>
+    /// How the fingerprint was derived: <c>"tamga-hw-v1"</c> for a hardware fingerprint from
+    /// <see cref="MachineFingerprint.Detect(Guid, HardwareFingerprintOptions?)"/>, <c>"custom"</c> for one the vendor
+    /// chose, <see langword="null"/> when the activation reported nothing. A self-description the
+    /// client made, not something the server verified. Absent from a response of a server that
+    /// predates it.
+    /// </summary>
+    [JsonPropertyName("fingerprint_scheme")]
+    public string? FingerprintScheme { get; init; }
+
+    /// <summary>
+    /// Which hardware source produced the fingerprint (<c>"boot-disk-serial"</c>,
+    /// <c>"smbios-system-uuid"</c>, <c>"permanent-mac"</c>, ...), when the scheme is
+    /// <c>tamga-hw-v1</c> and the label is one the server knows; <see langword="null"/> otherwise.
+    /// </summary>
+    [JsonPropertyName("fingerprint_source")]
+    public string? FingerprintSource { get; init; }
+
+    /// <summary>
+    /// How far the fingerprint can be trusted to identify the hardware. The server derives it from
+    /// <see cref="FingerprintSource"/> and never from what the client claims. <see cref="FingerprintStrength.Unreported"/>
+    /// on a machine created before the server tracked provenance and on a response from an older
+    /// server. Not written into request bodies.
+    /// </summary>
+    [JsonPropertyName("fingerprint_strength")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public FingerprintStrength FingerprintStrength { get; init; }
+
+    /// <summary>
+    /// <see langword="true"/> when <see cref="FingerprintStrength"/> ranks below the machine's
+    /// policy's <see cref="Policy.FingerprintMinStrength"/> <em>as it is now</em>, so editing the
+    /// policy re-flags machines created under the old minimum. Always <see langword="false"/> when
+    /// the policy sets none. A flag only: the server never refuses an activation over it. Not
+    /// written into request bodies.
+    /// </summary>
+    [JsonPropertyName("fingerprint_below_minimum")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool FingerprintBelowMinimum { get; init; }
+
     /// <summary>The machine's current heartbeat status.</summary>
     [JsonPropertyName("heartbeat_status")]
     [JsonConverter(typeof(HeartbeatStatusConverter))]
@@ -212,6 +251,18 @@ public sealed record Machine
     /// <summary>The machine's disk size, in MEGABYTES — see <see cref="CreateMachineRequest.Disk"/>.</summary>
     public long? Disk { get; init; }
 
+    /// <summary>How the fingerprint was derived (<c>"tamga-hw-v1"</c>, <c>"custom"</c>), or <see langword="null"/>. See <see cref="MachineAttributes.FingerprintScheme"/>.</summary>
+    public string? FingerprintScheme { get; init; }
+
+    /// <summary>Which hardware source produced the fingerprint, or <see langword="null"/>. See <see cref="MachineAttributes.FingerprintSource"/>.</summary>
+    public string? FingerprintSource { get; init; }
+
+    /// <summary>How the SERVER rates the fingerprint. See <see cref="MachineAttributes.FingerprintStrength"/>; <see cref="Models.FingerprintStrength.Unreported"/> when the response lacks it.</summary>
+    public FingerprintStrength FingerprintStrength { get; init; }
+
+    /// <summary>The server's verdict that the fingerprint is weaker than the policy's minimum. Warn-only. See <see cref="MachineAttributes.FingerprintBelowMinimum"/>.</summary>
+    public bool FingerprintBelowMinimum { get; init; }
+
     /// <summary>The machine's current heartbeat status.</summary>
     public HeartbeatStatus HeartbeatStatus { get; init; }
 
@@ -235,7 +286,7 @@ public sealed record Machine
     /// against the 600s fallback even when the policy sets a shorter <c>heartbeat_duration</c>.
     /// </description></item>
     /// <item><description>
-    /// <see cref="TamgaClient.GetMachineAsync"/> and <see cref="TamgaClient.ListMachinesAsync"/>
+    /// <see cref="TamgaClient.GetMachineAsync"/> and <see cref="TamgaClient.ListMachinesAsync(int?, int?, string?, Guid?, CancellationToken)"/>
     /// resolve through queries that DO join <c>policies</c>, so both carry the real
     /// policy-derived value — and <c>NextHeartbeatAt - LastHeartbeatAt</c> on either recovers the
     /// effective window directly. <see cref="TamgaClient.GetLicensePolicyAsync"/> is the more
@@ -299,6 +350,10 @@ public sealed record Machine
             Cores = attrs.Cores,
             Memory = attrs.Memory,
             Disk = attrs.Disk,
+            FingerprintScheme = attrs.FingerprintScheme,
+            FingerprintSource = attrs.FingerprintSource,
+            FingerprintStrength = attrs.FingerprintStrength,
+            FingerprintBelowMinimum = attrs.FingerprintBelowMinimum,
             HeartbeatStatus = attrs.HeartbeatStatus,
             LastHeartbeatAt = attrs.LastHeartbeatAt,
             NextHeartbeatAt = attrs.NextHeartbeatAt,
