@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.6.0](https://github.com/tamga-sh/tamga-dotnet/compare/v2.5.0...v2.6.0) (2026-12-10)
+
+
+### Features
+
+* verify signatures with ML-DSA-87 under per-format FIPS 204 contexts ([#67](https://github.com/tamga-sh/tamga-dotnet/issues/67)) ([e21f09a](https://github.com/tamga-sh/tamga-dotnet/commit/e21f09adef22e2a6905d1623aa9dedfc01af1309))
+
 ## [2.5.0](https://github.com/tamga-sh/tamga-dotnet/compare/v2.4.0...v2.5.0) (2026-12-04)
 
 
