@@ -1,14 +1,14 @@
 // OfflineProof — generate an air-gapped offline proof with a custom dataset, then verify it
 // entirely client-side (no network round-trip needed for the verify step).
 //
-// Run: dotnet run --project samples/OfflineProof -- <account-id> <base-url> <license-key> <machine-id> <fingerprint> <account-rsa-public-key-der-base64>
-using System.Security.Cryptography;
+// Run: dotnet run --project samples/OfflineProof -- <account-id> <base-url> <license-key> <machine-id> <fingerprint> <account-ml-dsa-87-public-key-spki-base64>
 using System.Text.Json.Nodes;
 using Tamga.Sdk;
+using Tamga.Sdk.Checkout;
 
 if (args.Length < 6)
 {
-    Console.Error.WriteLine("Usage: OfflineProof <account-id> <base-url> <license-key> <machine-id> <fingerprint> <rsa-public-key-spki-der-base64>");
+    Console.Error.WriteLine("Usage: OfflineProof <account-id> <base-url> <license-key> <machine-id> <fingerprint> <ml-dsa-87-public-key-spki-base64>");
     return 1;
 }
 
@@ -37,30 +37,46 @@ using var client = new TamgaClient(new TamgaClientOptions
     Auth = new AuthTransport.License(licenseKey),
 });
 
-// Any JSON object — the server signs it verbatim as part of the canonical payload. Defaults to
-// {} if omitted entirely.
+// Any JSON object — the server signs it verbatim inside the proof's payload. Defaults to {} if
+// omitted entirely.
 var dataset = new JsonObject { ["build"] = "1.4.2", ["seat_count"] = 3 };
 
 try
 {
     var proof = await client.GenerateOfflineProofAsync(machineId, dataset);
 
-    using var rsa = RSA.Create();
-    rsa.ImportSubjectPublicKeyInfo(Convert.FromBase64String(publicKeyBase64), out _);
+    // The trust anchor: the account's ML-DSA-87 public key, embedded in your application.
+    // Never fetch it at verification time from the same channel the proof arrived on.
+    var keys = SigningKeySet.FromPublicKeys(publicKeyBase64);
 
-    // Proof verification is always RSA-2048 PKCS#1 v1.5/SHA-256, regardless of the license's own
-    // signing scheme — it reconstructs the exact same (account, machine, dataset) tuple and
-    // re-derives the canonical (alphabetically key-sorted) JSON payload the server signed.
-    var verified = proof.Verify(rsa, accountGuid, machineId, fingerprint, dataset);
+    // Verification checks the ML-DSA-87 signature first, then the expectations below (account,
+    // machine, fingerprint, dataset) and the proof's age. Any failure throws.
+    var verified = proof.Verify(
+        keys,
+        new ProofV3Expectations
+        {
+            AccountId = accountGuid,
+            MachineId = machineId,
+            Fingerprint = fingerprint,
+            Dataset = dataset,
+        },
+        ProofMaxAge.Of(TimeSpan.FromDays(1)));
 
-    Console.WriteLine(verified
-        ? $"Offline proof for machine {machineId} verified successfully."
-        : "Offline proof FAILED verification — do not trust this machine's liveness claim.");
-
-    return verified ? 0 : 1;
+    Console.WriteLine($"Offline proof for machine {machineId} verified successfully (issued at {verified.IssuedAt}).");
+    return 0;
 }
 catch (TamgaApiException ex)
 {
     Console.Error.WriteLine($"API error ({ex.Error.Code}): {ex.Error.Detail}");
+    return 1;
+}
+catch (SignatureVerificationException ex)
+{
+    Console.Error.WriteLine($"Offline proof FAILED verification — do not trust this machine's liveness claim: {ex.Message}");
+    return 1;
+}
+catch (OfflineVerificationException ex)
+{
+    Console.Error.WriteLine($"Offline proof rejected ({ex.GetType().Name}): {ex.Message}");
     return 1;
 }

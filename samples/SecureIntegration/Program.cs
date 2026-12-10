@@ -45,28 +45,25 @@ try
 
     // 5. Gate features on the SIGNED entitlements of a verified file (below), never on the
     //    unsigned `included` list of an online response.
-    // 6. Offline proof v2 with a verifier nonce in the dataset and a max age.
+    // 6. Offline proof v3 (ML-DSA-87) with a verifier nonce in the dataset and a max age.
     var nonce = Guid.NewGuid().ToString("N");
     var machine = await client.ActivateMachineAsync(
         new CreateMachineRequest { Fingerprint = fingerprint, LicenseId = licenseId },
         new Scope { Product = productId });
     var proof = await client.GenerateOfflineProofAsync(machine.Machine.Id, new System.Text.Json.Nodes.JsonObject { ["nonce"] = nonce });
-    if (proof.ProofV2 is not null)
-    {
-        var verified = proof.VerifyV2(
-            keys,
-            new ProofV2Expectations
-            {
-                AccountId = Guid.Parse(accountId),
-                MachineId = machine.Machine.Id,
-                Fingerprint = fingerprint,
-                LicenseId = licenseId,
-                ProductId = productId,
-                Dataset = new System.Text.Json.Nodes.JsonObject { ["nonce"] = nonce },
-            },
-            ProofMaxAge.Of(TimeSpan.FromDays(1)));
-        Console.WriteLine($"Proof v2 verified, issued at {verified.IssuedAt}.");
-    }
+    var verified = proof.Verify(
+        keys,
+        new ProofV3Expectations
+        {
+            AccountId = Guid.Parse(accountId),
+            MachineId = machine.Machine.Id,
+            Fingerprint = fingerprint,
+            LicenseId = licenseId,
+            ProductId = productId,
+            Dataset = new System.Text.Json.Nodes.JsonObject { ["nonce"] = nonce },
+        },
+        ProofMaxAge.Of(TimeSpan.FromDays(1)));
+    Console.WriteLine($"Proof v3 verified, issued at {verified.IssuedAt}.");
 }
 catch (ResponseSignatureInvalidException ex)
 {

@@ -4,9 +4,10 @@
 
 `tamga-dotnet` reimplements every cryptographic verification primitive natively in C# rather than binding to `tamga-c`. The highest-risk code lives in:
 
-- [`src/Tamga.Sdk/Crypto/`](src/Tamga.Sdk/Crypto/) — Ed25519 (NSec.Cryptography), RSA-PKCS1/PSS, ECDSA-P256, AES-256-GCM, and the HKDF-SHA256 key derivation used by both offline file formats.
+- [`src/Tamga.Sdk/Crypto/`](src/Tamga.Sdk/Crypto/) — ML-DSA-87 verification with a FIPS 204 context string (BouncyCastle.Cryptography), AES-256-GCM, and the HKDF-SHA256 key derivation used by both offline file formats.
+- [`src/Tamga.Sdk/ResponseSigning.cs`](src/Tamga.Sdk/ResponseSigning.cs) — the signed validation response envelope (RFC 9421 subset).
 - [`src/Tamga.Sdk/Checkout/`](src/Tamga.Sdk/Checkout/) — `.lic`/`.machine` file parse/verify/decrypt.
-- [`src/Tamga.Sdk/Proof.cs`](src/Tamga.Sdk/Proof.cs) — offline proof generate/verify.
+- [`src/Tamga.Sdk/Proof.cs`](src/Tamga.Sdk/Proof.cs), [`src/Tamga.Sdk/ProofV3.cs`](src/Tamga.Sdk/ProofV3.cs) — offline proof generate/verify.
 
 ## Supported Versions
 
@@ -55,9 +56,9 @@ semantically equivalent) payload.
   The pre-v2 license-file transform (the license key's raw UTF-8 bytes
   zero-padded to 32) has been **removed, not deprecated** — there is no code
   path left that can produce or consume it.
-- **Offline license files must be format v2.**
-  `src/Tamga.Sdk/Checkout/LicenseFile.cs::LicenseFile.VerifyWithClaims`
-  rejects any certificate whose `alg` does not end in `+v2`, and rejects a
+- **Only ML-DSA-87 offline files are accepted.** `LicenseFile.Parse` and
+  `MachineFile.Parse` reject any certificate whose `alg` is not exactly
+  `base64+ml-dsa-87` or `aes-256-gcm+ml-dsa-87`, and verification rejects a
   payload with no signed `meta` object, before any payload is handed back.
 - **`exp` is enforced client-side, not opt-in.** The `iat`/`exp`/`jti`/`kid`
   claims live inside the signed bytes
@@ -68,15 +69,37 @@ semantically equivalent) payload.
   (`LicenseFile.ClockSkewToleranceSeconds`). An overload takes the current
   time as a parameter so an application holding a server-supplied timestamp
   can avoid trusting a user-controlled system clock.
-- **Signature verification fails closed.** `.lic` files are Ed25519-only
-  (`src/Tamga.Sdk/Checkout/LicenseFile.cs::LicenseFile.Verify`); `.machine`
-  files dispatch on the caller-supplied `LicenseScheme`, never on the file's
-  own self-declared `alg` string
-  (`src/Tamga.Sdk/Checkout/MachineFile.cs::MachineFile.Verify`), which is
-  what keeps `RSA_2048_PKCS1_SIGN` and `RSA_2048_JWT_RS256` — both of which
-  serialize to the same `alg` suffix — from being confused for one another.
-  ECDSA verification additionally pins the P-256 curve
-  (`src/Tamga.Sdk/Crypto/Ecdsa.cs::Ecdsa.Verify`).
+- **Signature verification fails closed, with one algorithm.** Every
+  signature is ML-DSA-87 (FIPS 204, pure), exactly 4627 bytes, verified
+  against a 2614-byte SubjectPublicKeyInfo whose fixed prefix and length are
+  checked before the library sees it (`src/Tamga.Sdk/Crypto/MlDsa87.cs`). A
+  malformed key, signature or library refusal is `false`, never an exception
+  on the verification path.
+- **The caller's API picks the FIPS 204 context, never the file.** Licence
+  files verify under `tamga/license-file/v1`, machine files under
+  `tamga/machine-file/v1`, offline proofs under `tamga/offline-proof/v3` and
+  signed validation responses under `tamga/validation-response/v1`. The
+  context is passed to the library as FIPS 204 encodes it, not prepended to
+  the message. The `-----BEGIN … FILE-----` label is outside the signed bytes:
+  it must match the API called (a machine file given to `LicenseFile.Parse`
+  is rejected, and the reverse), and a relabelled file still fails its
+  signature. Empty or foreign contexts never verify.
+- **Signed validation responses verify with one live key.** The envelope
+  (`{"meta":{"signed":{…}}}`) is parsed strictly — no unknown or duplicated
+  member at any level — and the signature is checked only with the key whose
+  `kid` the signature names, and only when that key is live: status exactly
+  `"active"` and no `retired` value (`src/Tamga.Sdk/ResponseSigning.cs`,
+  `SigningKey.IsLive`). A failure is never downgraded to the unsigned body.
+- **An unverified payload is never read.** When no trusted key verifies a
+  file or proof, the error is `SignatureVerificationException` naming the
+  held kids; nothing is decoded, decrypted or parsed to label it. A fetched
+  key whose served id differs from the kid computed from its public key is
+  never used.
+- **Strict JSON and fail-closed time inputs.** Files, proofs and signed
+  responses refuse duplicated keys, `NaN`/`Infinity` and trailing data, and
+  map out-of-range numbers to the SDK's own format error. A pre-epoch clock
+  and `default(ProofMaxAge)` fail closed; only `ProofMaxAge.Unlimited`
+  disables the proof age check.
 - **HTTP 429 is handled client-side.**
   `src/Tamga.Sdk/Transport.cs::TamgaTransport.SendWithRetryAsync` retries a
   rate-limited request with jittered exponential backoff
@@ -87,12 +110,15 @@ semantically equivalent) payload.
   `TamgaTransport.IsRetryable`; creates are deliberately excluded so a
   retried activation cannot burn a second seat.
 
-## Compatibility Break: v1 Offline License Files
+## Compatibility Break: ML-DSA-87 Only
 
-Offline license files issued in the pre-v2 format are **rejected outright**,
-with no fallback path. A caller holding a v1 `.lic` file must re-check out
-the license against a current server. This is a real behavioral break, not a
-deprecation — see the "Offline verification" section of the README.
+Since 2.6.0 the SDK verifies ML-DSA-87 only. Files, offline proofs and signed
+responses made with Ed25519, ECDSA P-256, the unreleased ECDSA P-384 draft or
+any RSA scheme, and the `v1x0.` / `v2.` offline proofs, are **rejected
+outright**, with no fallback path. A caller holding such a file must check it
+out again against a server that signs with ML-DSA-87. This is a real
+behavioral break, not a deprecation — see "Upgrading to the ML-DSA-87
+contract" in the README.
 
 ## Known, Deliberate Non-Vulnerabilities
 
