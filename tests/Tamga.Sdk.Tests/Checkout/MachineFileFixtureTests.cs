@@ -28,7 +28,7 @@ public sealed record MachineFileFixture
     [JsonPropertyName("enc_is_dot_separated")]
     public bool EncIsDotSeparated { get; init; }
 
-    /// <summary>The account public key, in whatever encoding the server actually hands out for this scheme.</summary>
+    /// <summary>The account public key, as the server publishes it: base64 of the 2614-byte ML-DSA-87 SPKI DER.</summary>
     [JsonPropertyName("public_key_b64")]
     public string PublicKeyB64 { get; init; } = "";
 
@@ -130,10 +130,9 @@ public class MachineFileFixtureTests
         Assert.Equal(fixture.Alg, file.Certificate.Alg);
         Assert.Equal(fixture.EncIsDotSeparated, file.Certificate.Enc.Contains('.', StringComparison.Ordinal));
 
-        var scheme = ParseScheme(fixture.Scheme);
         var publicKey = Convert.FromBase64String(fixture.PublicKeyB64);
 
-        Assert.True(file.Verify(scheme, publicKey), $"{name}: signature did not verify against the server-issued public key.");
+        Assert.True(file.Verify(publicKey), $"{name}: signature did not verify against the server-issued public key.");
 
         LicenseFileClaims claims;
         if (fixture.Expired)
@@ -141,13 +140,13 @@ public class MachineFileFixtureTests
             // The server issued this one already expired, so the pipeline must refuse it — as
             // expired, carrying the verified claims, not as forged.
             claims = Assert.Throws<LicenseFileExpiredException>(() => file.VerifyWithClaims(
-                scheme, publicKey, fixture.LicenseKey ?? string.Empty, fixture.Fingerprint, At(ClockAtIssue))).Claims!;
+            publicKey, fixture.LicenseKey ?? string.Empty, fixture.Fingerprint, At(ClockAtIssue))).Claims!;
         }
         else
         {
             Machine machine;
             (machine, claims) = file.VerifyWithClaims(
-                scheme, publicKey, fixture.LicenseKey ?? string.Empty, fixture.Fingerprint, At(ClockAtIssue));
+            publicKey, fixture.LicenseKey ?? string.Empty, fixture.Fingerprint, At(ClockAtIssue));
             Assert.Equal(fixture.Fingerprint, machine.Fingerprint);
             Assert.Equal(fixture.MachineId, machine.Id);
             Assert.Equal(fixture.LicenseId, machine.LicenseId);
@@ -177,18 +176,16 @@ public class MachineFileFixtureTests
     {
         var fixture = Manifest[name];
         var file = MachineFile.Parse(ReadFixture(fixture.File));
-        var scheme = ParseScheme(fixture.Scheme);
         var publicKey = Convert.FromBase64String(fixture.PublicKeyB64);
 
         // The signature is perfectly good. Expiry must be a DIFFERENT outcome from a forgery, or
         // a caller cannot tell "fetch a fresh file" from "someone tampered with this one".
-        Assert.True(file.Verify(scheme, publicKey));
+        Assert.True(file.Verify(publicKey));
 
         var claims = ClaimsOf(file, fixture);
         Assert.NotNull(claims.ExpiresAt);
 
         var expired = Assert.Throws<LicenseFileExpiredException>(() => file.VerifyWithClaims(
-            scheme,
             publicKey,
             fixture.LicenseKey ?? string.Empty,
             fixture.Fingerprint, At(claims.IssuedAt)));
@@ -202,13 +199,11 @@ public class MachineFileFixtureTests
     {
         var fixture = Manifest[name];
         var file = MachineFile.Parse(ReadFixture(fixture.File));
-        var scheme = ParseScheme(fixture.Scheme);
         var publicKey = Convert.FromBase64String(fixture.PublicKeyB64);
 
         var claims = ClaimsOf(file, fixture);
 
         var machine = file.VerifyAndDecrypt(
-            scheme,
             publicKey,
             fixture.LicenseKey ?? string.Empty,
             fixture.Fingerprint, At(claims.IssuedAt));
@@ -222,7 +217,6 @@ public class MachineFileFixtureTests
     {
         var fixture = Manifest[name];
         var file = MachineFile.Parse(ReadFixture(fixture.File));
-        var scheme = ParseScheme(fixture.Scheme);
         var publicKey = Convert.FromBase64String(fixture.PublicKeyB64);
 
         var issuedAt = ClaimsOf(file, fixture).IssuedAt;
@@ -230,15 +224,15 @@ public class MachineFileFixtureTests
         {
             // A server-issued ALREADY-EXPIRED file has exp < iat, and the always-on iat check
             // refuses any clock before iat - 60, so no clock reaches exp + 60 without also being
-            // after iat: the boundary cannot be probed on it. The live fixtures cover every
-            // scheme's boundary.
+            // after iat: the boundary cannot be probed on it. The live fixtures cover the
+            // boundary.
             // A checkout made with no TTL legitimately produces a file with no `exp` that never
             // expires. Absence is not an error — there is simply no boundary to probe.
             return;
         }
 
         Machine Verify(long now) => file.VerifyAndDecrypt(
-            scheme, publicKey, fixture.LicenseKey ?? string.Empty, fixture.Fingerprint, At(now));
+            publicKey, fixture.LicenseKey ?? string.Empty, fixture.Fingerprint, At(now));
 
         Verify(exp);
         Verify(exp + SkewToleranceSeconds);
@@ -249,19 +243,20 @@ public class MachineFileFixtureTests
 
     [Theory]
     [MemberData(nameof(AllFixtures))]
-    public void Fixture_WithoutV2Marker_IsRejected_AtParse(string name)
+    public void Fixture_RelabelledToALegacyAlg_IsRejected_AtParse(string name)
     {
         var fixture = Manifest[name];
         var original = MachineFile.Parse(ReadFixture(fixture.File));
 
-        // `alg` sits OUTSIDE the signature (the server signs `enc`'s string bytes only), so
-        // rewriting it leaves bytes whose signature would still verify — which is exactly why the
-        // v2 gate cannot wait for a verifier. A v1 alg carried no `exp` inside the signature and
-        // derived its AES key by zero-padding the license key instead of HKDF. The gate now fires
-        // at Parse, before any key or signature work, on every entry point alike (D17).
-        var downgraded = WithAlg(original, fixture.Alg.Replace("+v2", "", StringComparison.Ordinal));
-
-        Assert.Throws<UnsupportedAlgorithmException>(() => MachineFile.Parse(downgraded));
+        // `alg` sits OUTSIDE the signature (the server signs `enc`'s string bytes only), and the
+        // FIPS 204 context string does not cover it either, so rewriting it leaves bytes whose
+        // signature still verifies. That is why the gate fires at Parse, on the exact string,
+        // before any key or signature work.
+        foreach (var legacy in new[] { "+ecdsa-p384-sha384", "+ed25519+v2", "+ecdsa-p256+v2", "+rsa-sha256+v2" })
+        {
+            var relabelled = WithAlg(original, fixture.Alg.Replace("+ml-dsa-87", legacy, StringComparison.Ordinal));
+            Assert.Throws<UnsupportedAlgorithmException>(() => MachineFile.Parse(relabelled));
+        }
     }
 
     /// <summary>
@@ -275,11 +270,11 @@ public class MachineFileFixtureTests
         foreach (var (name, fixture) in Manifest)
         {
             var alg = fixture.Alg;
-            data.Add(name, alg.Replace("+v2", "+v3", StringComparison.Ordinal));
+            data.Add(name, alg + "+v2");
             data.Add(name, alg + "junk");
             data.Add(name, "x" + alg);
-            data.Add(name, alg.Replace("+v2", "+V2", StringComparison.Ordinal));
-            data.Add(name, alg.Replace("+v2", "", StringComparison.Ordinal) + "+ed25519+v2");
+            data.Add(name, alg.ToUpperInvariant());
+            data.Add(name, alg.Replace("ml-dsa-87", "ml-dsa-65", StringComparison.Ordinal));
             data.Add(name, alg.Replace("+", "-", StringComparison.Ordinal));
             data.Add(name, "base64");
             data.Add(name, "");
@@ -300,49 +295,25 @@ public class MachineFileFixtureTests
 
         var mutated = WithAlg(MachineFile.Parse(ReadFixture(fixture.File)), mutatedAlg);
 
-        // Grammar, version and encoding-prefix mutations are refused by Parse; a mutation that
-        // survives Parse (it only corrupts the signing suffix) is refused by the scheme cross-check
-        // in Open. Either way it is the one exception type, and never a signature verdict.
-        Assert.Throws<UnsupportedAlgorithmException>(() => Open(MachineFile.Parse(mutated), fixture));
+        // Every mutation is refused by Parse, on the exact string: never a signature verdict.
+        Assert.Throws<UnsupportedAlgorithmException>(() => MachineFile.Parse(mutated));
     }
+
+    // ── The caller's expected kind picks the context; the BEGIN label only gates ──
 
     [Theory]
     [MemberData(nameof(AllFixtures))]
-    public void Fixture_WhoseAlgSuffixContradictsTheCallerScheme_IsRejected(string name)
+    public void Fixture_PassedToTheLicenceFileVerifier_IsRejected(string name)
     {
-        var fixture = Manifest[name];
-        var scheme = ParseScheme(fixture.Scheme);
+        var pem = ReadFixture(Manifest[name].File);
 
-        // Swap the middle segment for a different, individually-valid signing suffix. The suffix
-        // is a cross-check only — the scheme is the caller's — but a file that disagrees with the
-        // caller about how it was signed is not a file to open.
-        var foreign = scheme == LicenseScheme.EcdsaP256Sign ? "ed25519" : "ecdsa-p256";
-        var parts = fixture.Alg.Split('+');
-        var contradicting = $"{parts[0]}+{foreign}+v2";
+        // Under its own label: a licence-file call refuses a machine file outright.
+        Assert.Throws<OfflineFileFormatException>(() => LicenseFile.Parse(pem));
 
-        var mutated = MachineFile.Parse(WithAlg(MachineFile.Parse(ReadFixture(fixture.File)), contradicting));
-
-        Assert.Throws<UnsupportedAlgorithmException>(() => Open(mutated, fixture));
-    }
-
-    // ── M1: `alg` cannot identify the scheme; the caller's scheme is authoritative ──
-
-    [Fact]
-    public void RsaPkcs1Fixture_VerifiesUnderPkcs1_ButIsRefusedUnderJwtRs256()
-    {
-        // The server emits the SAME `rsa-sha256` suffix for RSA_2048_PKCS1_SIGN and
-        // RSA_2048_JWT_RS256 (machine_file.rs:119-126). Identical bytes, identical `alg`, two
-        // different caller-supplied schemes, two different outcomes — that is the proof the
-        // scheme parameter is authoritative and `alg` is only ever a cross-check.
-        var fixture = Manifest.Values.Single(f =>
-            f.Alg.Contains("+rsa-sha256+", StringComparison.Ordinal) && !f.Encrypted && !f.Expired);
-        var file = MachineFile.Parse(ReadFixture(fixture.File));
-        var publicKey = Convert.FromBase64String(fixture.PublicKeyB64);
-
-        Assert.True(file.Verify(LicenseScheme.Rsa2048Pkcs1Sign, publicKey));
-        Assert.Throws<SchemeNotSupportedException>(() => file.Verify(LicenseScheme.Rsa2048JwtRs256, publicKey));
-        Assert.Throws<SchemeNotSupportedException>(() => file.VerifyAndDecrypt(
-            LicenseScheme.Rsa2048JwtRs256, publicKey, string.Empty, fixture.Fingerprint));
+        // Relabelled as a licence file: the label is not signed, so it parses, but the signature
+        // was made under the machine-file context and must not verify under the licence one.
+        var relabelled = pem.Replace("MACHINE FILE", "LICENSE FILE", StringComparison.Ordinal);
+        Assert.False(LicenseFile.Parse(relabelled).Verify(Convert.FromBase64String(Manifest[name].PublicKeyB64)));
     }
 
     // ── M2: `enc` is verified before anything is decoded ──────────────────────
@@ -353,12 +324,11 @@ public class MachineFileFixtureTests
     {
         var fixture = Manifest[name];
         var original = MachineFile.Parse(ReadFixture(fixture.File));
-        var scheme = ParseScheme(fixture.Scheme);
         var publicKey = Convert.FromBase64String(fixture.PublicKeyB64);
 
         // (a) still-well-formed base64, one character different.
         var flipped = MachineFile.Parse(WithEnc(original, FlipOneChar(original.Certificate.Enc)));
-        Assert.False(flipped.Verify(scheme, publicKey));
+        Assert.False(flipped.Verify(publicKey));
         Assert.Throws<SignatureVerificationException>(() => Open(flipped, fixture));
 
         // (b) not base64 at all. If the pipeline decoded before verifying, this would surface as a
@@ -376,11 +346,10 @@ public class MachineFileFixtureTests
     {
         var fixture = Manifest[name];
         var file = MachineFile.Parse(ReadFixture(fixture.File));
-        var scheme = ParseScheme(fixture.Scheme);
         var publicKey = Convert.FromBase64String(fixture.PublicKeyB64);
 
         var ex = Assert.Throws<LicenseKeyMismatchException>(() => file.VerifyAndDecrypt(
-            scheme, publicKey, fixture.LicenseKey ?? string.Empty, fixture.Fingerprint + "-wrong", At(ClockAtIssue)));
+            publicKey, fixture.LicenseKey ?? string.Empty, fixture.Fingerprint + "-wrong", At(ClockAtIssue)));
         Assert.IsAssignableFrom<SignatureVerificationException>(ex);
     }
 
@@ -390,11 +359,10 @@ public class MachineFileFixtureTests
     {
         var fixture = Manifest[name];
         var file = MachineFile.Parse(ReadFixture(fixture.File));
-        var scheme = ParseScheme(fixture.Scheme);
         var publicKey = Convert.FromBase64String(fixture.PublicKeyB64);
 
         var ex = Assert.Throws<LicenseKeyMismatchException>(() => file.VerifyAndDecrypt(
-            scheme, publicKey, (fixture.LicenseKey ?? string.Empty) + "-wrong", fixture.Fingerprint, At(ClockAtIssue)));
+            publicKey, (fixture.LicenseKey ?? string.Empty) + "-wrong", fixture.Fingerprint, At(ClockAtIssue)));
         Assert.IsAssignableFrom<SignatureVerificationException>(ex);
     }
 
@@ -441,22 +409,19 @@ public class MachineFileFixtureTests
     }
 
     [Fact]
-    public void ManifestCoversEverySchemeTheSdkDispatchesOn()
+    public void ManifestCoversEveryVariantTheSdkDispatchesOn()
     {
-        // Not a hardcoded list of fixture names — a coverage floor. If a scheme branch of the
-        // verifier has no server-issued file behind it, it is being tested against nothing.
-        var covered = Manifest.Values.Select(f => ParseScheme(f.Scheme)).ToHashSet();
-
-        Assert.Contains(LicenseScheme.Ed25519Sign, covered);
-        Assert.Contains(LicenseScheme.EcdsaP256Sign, covered);
-        Assert.Contains(LicenseScheme.Rsa2048Pkcs1Sign, covered);
-        Assert.Contains(LicenseScheme.Rsa2048Pkcs1PssSign, covered);
+        // Not a hardcoded list of fixture names — a coverage floor. If a branch of the verifier
+        // (plain, encrypted, expired) has no server-issued file behind it, it is tested against nothing.
+        Assert.All(Manifest.Values, f => Assert.Equal(LicenseScheme.MlDsa87Sign, ParseScheme(f.Scheme)));
+        Assert.Contains(Manifest.Values, f => f.Encrypted && !f.Expired);
+        Assert.Contains(Manifest.Values, f => !f.Encrypted && !f.Expired);
+        Assert.Contains(Manifest.Values, f => f.Expired);
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────────
 
     private static Machine Open(MachineFile file, MachineFileFixture fixture) => file.VerifyAndDecrypt(
-        ParseScheme(fixture.Scheme),
         Convert.FromBase64String(fixture.PublicKeyB64),
         fixture.LicenseKey ?? string.Empty,
         fixture.Fingerprint, At(ClockAtIssue));
@@ -466,7 +431,6 @@ public class MachineFileFixtureTests
         try
         {
             return file.VerifyWithClaims(
-                ParseScheme(fixture.Scheme),
                 Convert.FromBase64String(fixture.PublicKeyB64),
                 fixture.LicenseKey ?? string.Empty,
                 fixture.Fingerprint, At(ClockAtIssue)).Claims;
@@ -492,16 +456,11 @@ public class MachineFileFixtureTests
 
     /// <summary>
     /// Accepts both the <see cref="LicenseScheme"/> member name and the server's wire string, so a
-    /// later fixture drop that switches convention fails loudly here rather than silently
-    /// defaulting to Ed25519.
+    /// later fixture drop that switches convention fails loudly here.
     /// </summary>
     private static LicenseScheme ParseScheme(string scheme) => scheme switch
     {
-        "ED25519_SIGN" => LicenseScheme.Ed25519Sign,
-        "RSA_2048_PKCS1_SIGN" => LicenseScheme.Rsa2048Pkcs1Sign,
-        "RSA_2048_PKCS1_PSS_SIGN" => LicenseScheme.Rsa2048Pkcs1PssSign,
-        "ECDSA_P256_SIGN" => LicenseScheme.EcdsaP256Sign,
-        "RSA_2048_JWT_RS256" => LicenseScheme.Rsa2048JwtRs256,
+        "ML_DSA_87_SIGN" => LicenseScheme.MlDsa87Sign,
         _ => Enum.Parse<LicenseScheme>(scheme),
     };
 

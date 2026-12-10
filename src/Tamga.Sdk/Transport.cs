@@ -60,7 +60,7 @@ public sealed class TamgaClientOptions
     public Guid? ProductId { get; init; }
 
     /// <summary>
-    /// Signed validation responses (RFC 9421 subset, Ed25519). <see langword="null"/> disables it.
+    /// Signed validation responses (RFC 9421 subset, ML-DSA-87, carried in the body envelope). <see langword="null"/> disables it.
     /// See <see cref="ResponseSigningOptions"/>.
     /// </summary>
     public ResponseSigningOptions? ResponseSigning { get; init; }
@@ -609,10 +609,10 @@ public sealed class TamgaTransport
                 ResponseSignatureVerifier.RequestHeader,
                 ResponseSignatureVerifier.RequestHeaderValue(signingNonce));
 
-            // A signed answer carries no content-coding: its digest is over exactly the bytes the
-            // server wrote. Ask intermediaries not to encode it. (A handler configured with
-            // AutomaticDecompression appends its own encodings regardless and decompresses back to
-            // those same bytes; a body that still arrives content-encoded fails the digest check.)
+            // The server may compress a signed answer (the signature is inside the body), but the
+            // SDK's default HttpClient does not decompress, and the envelope has to be read as JSON.
+            // A handler configured with AutomaticDecompression appends its own encodings regardless
+            // and hands back the same envelope bytes.
             request.Headers.TryAddWithoutValidation("Accept-Encoding", "identity");
         }
 
@@ -625,8 +625,14 @@ public sealed class TamgaTransport
         {
             try
             {
-                var body = await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
-                ResponseSignatureVerifier.Verify(_options.ResponseSigning!, method.Method, uri, signingNonce, requestBytes, response, body);
+                var wireBody = await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
+                var verifiedBody = ResponseSignatureVerifier.Verify(
+                    _options.ResponseSigning!, method.Method, uri, signingNonce, requestBytes, (int)response.StatusCode, wireBody);
+                if (verifiedBody is not null)
+                {
+                    // Callers read the endpoint's original body, never the envelope around it.
+                    response.Content = ReplaceContent(response.Content, verifiedBody);
+                }
             }
             catch
             {
@@ -837,6 +843,23 @@ public sealed class TamgaTransport
 
         // Longest first, so replacing the whole query never leaves a fragment of it behind.
         return needles.OrderByDescending(n => n.Length).ToList();
+    }
+
+    /// <summary>A content holding <paramref name="body"/> with the original content's headers, minus the length (recomputed).</summary>
+    private static ByteArrayContent ReplaceContent(HttpContent original, byte[] body)
+    {
+        var replacement = new ByteArrayContent(body);
+        foreach (var header in original.Headers)
+        {
+            if (!string.Equals(header.Key, "Content-Length", StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(header.Key, "Content-Encoding", StringComparison.OrdinalIgnoreCase))
+            {
+                replacement.Headers.TryAddWithoutValidation(header.Key, header.Value);
+            }
+        }
+
+        original.Dispose();
+        return replacement;
     }
 
     private static ByteArrayContent JsonContent(byte[] bytes, string mediaType) =>

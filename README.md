@@ -15,11 +15,16 @@ dotnet add package Tamga.Sdk
 
 Targets `net8.0` and `net10.0`. .NET 8 left Microsoft support on 2026-11-10;
 it stays a target so consumers are not forced to upgrade, and `net10.0` (LTS)
-is added. Ed25519 has no BCL implementation on net8.0, so the package takes a
-single non-BCL dependency, `NSec.Cryptography` (`src/Tamga.Sdk/Crypto/Ed25519.cs`):
-24.4.0 on `net8.0` (what 2.2.x consumers already resolve) and 26.4.0 on
-`net10.0`. There is no `netstandard2.0` target, so the package will not
-install into a .NET Framework project.
+is added. Every signature Tamga produces is ML-DSA-87 (FIPS 204), which the
+BCL offers only on `net10.0`, as an experimental API that is not supported on
+macOS. The package therefore verifies ML-DSA-87 with its single non-BCL
+dependency, `BouncyCastle.Cryptography` 2.7.0, on both targets
+(`src/Tamga.Sdk/Crypto/MlDsa87.cs`). There is no `netstandard2.0` target, so
+the package will not install into a .NET Framework project.
+
+**Upgrading from 2.5 or earlier:** see [Upgrading to the ML-DSA-87
+contract](#upgrading-to-the-ml-dsa-87-contract). This release needs a Tamga
+server that signs with ML-DSA-87.
 
 ## Quickstart
 
@@ -437,7 +442,7 @@ using Tamga.Sdk.Checkout;
 using Tamga.Sdk.Models;
 
 // 1. Trust anchor: public keys COMPILED INTO your build (see the rule below).
-SigningKeySet keys = SigningKeySet.FromPublicKeys("<account Ed25519 public key, base64>");
+SigningKeySet keys = SigningKeySet.FromPublicKeys("<account mlDsa87PublicKey, base64>");
 
 // 3 + 4. A product-pinned client that requires signed validation answers.
 using var client = new TamgaClient(new TamgaClientOptions
@@ -461,10 +466,10 @@ VerifiedLicenseAndMachine pair = OfflineFiles.VerifyLicenseAndMachine(
         TimeProvider = trustedClock,                          // a clock the user cannot wind back
     });
 
-// 6. Offline proof v2: a verifier nonce in the dataset and an explicit max age.
-VerifiedProofV2 proof = machineProof.VerifyV2(
+// 6. Offline proof v3: a verifier nonce in the dataset and an explicit max age.
+VerifiedProofV3 proof = machineProof.Verify(
     keys,
-    new ProofV2Expectations { AccountId = Guid.Parse(accountId), MachineId = machineId, Fingerprint = fingerprint, Dataset = nonceDataset },
+    new ProofV3Expectations { AccountId = Guid.Parse(accountId), MachineId = machineId, Fingerprint = fingerprint, Dataset = nonceDataset },
     ProofMaxAge.Of(TimeSpan.FromDays(1)));
 ```
 
@@ -484,17 +489,20 @@ VerifiedProofV2 proof = machineProof.VerifyV2(
    `ValidateByIdAsync`.
 4. **Require signed validation answers** (`ResponseSigningOptions(keys,
    Require: true)`). Each validation call sends a fresh nonce and verifies the
-   `Content-Digest`/`Signature` pair against your key set. When the request had
-   a body, the signature also covers the SHA-256 of the exact request bytes the
-   SDK sent, so a relay cannot strip `scope.fingerprint` or `scope.entitlements`
-   and forward the server's VALID for the unscoped call; a reply in the wrong
-   form (4 vs 5 components) is refused.
+   `meta.signed` envelope the server answers with: the SHA-512 content digest,
+   then the ML-DSA-87 signature with the one key whose `kid` the signature
+   names (never "any key in the set"). When the request had a body, the
+   signature also covers the SHA-512 of the exact request bytes the SDK sent,
+   so a relay cannot strip `scope.fingerprint` or `scope.entitlements` and
+   forward the server's VALID for the unscoped call; a reply in the wrong form
+   (4 vs 5 components) is refused. The application receives the decoded
+   original body, never the envelope.
 5. **Gate features only on the signed `Entitlements` and `Metadata` of a
    verified file** (`RequiredEntitlements` matches exactly and case-sensitively:
    `"Pro"` does not match a signed `"pro"`, unlike the online scope) — never on the unsigned `included` entitlements of an
    online response.
-6. **Offline proofs: use v2** with a verifier nonce in the dataset and a
-   `ProofMaxAge`. The v1x0 proof has no time and no license binding.
+6. **Offline proofs** (`v3.`, the only format) are verified with a verifier
+   nonce in the dataset and a required `ProofMaxAge`.
 
 **Trust anchor rule.**
 
@@ -507,18 +515,25 @@ VerifiedProofV2 proof = machineProof.VerifyV2(
   key and sign any license.
 - Rotation is handled by shipping the new public key in a release *before*
   rotating, and keeping retired keys in the set.
-- `UnknownSigningKeyException` in a client app means "ship an update that
-  carries the new key" — not "fetch the set again". Re-fetching is advice for
-  vendor backends only.
+- A `SignatureVerificationException` whose message lists your held kids,
+  for a file you believe is genuine, in a client app means "ship an update
+  that carries the new key" — not "fetch the set again". Re-fetching is
+  advice for vendor backends only.
+- Files and proofs accept retired keys. A signed validation response is
+  verified only with the key its `keyid` names, and only when that key is
+  live: a pinned key unless you build it with `SigningKey.RetiredStatus`, a
+  fetched key only when its `status` is exactly `"active"` and it has no
+  `retired` value.
+- A key set built from `GET /signing-keys` computes each row's kid from its
+  public key and skips a row whose served `id` differs
+  (`SigningKeySet.InconsistentKeys` lists them).
 
 ## Offline verification
 
-> **Compatibility warning — v1 offline license files are rejected.** A
-> `.lic` file must be format v2: its `alg` has to end in `+v2` and its
-> payload has to carry the signed `meta` claims. Pre-v2 files are rejected
-> outright with no fallback path
-> (`src/Tamga.Sdk/Checkout/LicenseFile.cs::LicenseFile.VerifyWithClaims`),
-> so a caller holding a v1-issued file must check the license out again
+> **Only ML-DSA-87 files verify.** A `.lic` or `.machine` file's `alg` must be
+> exactly `base64+ml-dsa-87` or `aes-256-gcm+ml-dsa-87`, and its payload must
+> carry the signed `meta` claims. Any other file is rejected at `Parse` with
+> no fallback path, so a caller holding an older file must check it out again
 > against a current server.
 
 Check out a license file, then verify and decrypt it with no network access:
@@ -532,7 +547,7 @@ LicenseFile file = await client.CheckOutLicenseAsync(licenseId, encrypt: true, t
 
 // Persist file.Certificate somewhere; verify it later, offline. The key is a literal
 // compiled into your build — never a value fetched or configured at runtime.
-byte[] accountPublicKey = Convert.FromBase64String("<account Ed25519 public key, base64>");
+byte[] accountPublicKey = Convert.FromBase64String("<account mlDsa87PublicKey, base64>");
 
 try
 {
@@ -574,9 +589,7 @@ Console.WriteLine($"jti={verified.Claims.Id} kid={verified.Claims.KeyId} exp={ve
 // verified.Raw is the verified payload JSON: a signed field this SDK does not model yet is not lost.
 ```
 
-Machine files work the same way, except that they are bound to one machine
-and that the signature scheme comes from the license's own policy rather than
-being fixed:
+Machine files work the same way, except that they are bound to one machine:
 
 ```csharp
 using Tamga.Sdk.Checkout;
@@ -585,7 +598,6 @@ using Tamga.Sdk.Models;
 MachineFile machineFile = await client.CheckOutMachineAsync(machineId, encrypt: true, ttl: 3600);
 
 Machine machine = machineFile.VerifyAndDecrypt(
-    LicenseScheme.Ed25519Sign,
     accountPublicKey,
     "YOUR-LICENSE-KEY",
     "a-stable-machine-fingerprint",
@@ -650,49 +662,62 @@ server's `> 0 && <= 31536000` range check
   `LicenseKeyMismatchException`, a `SignatureVerificationException` subclass —
   on both file formats and on both the single-key and key-set paths. The
   key-set paths verify the signature against every held key before decoding a
-  byte of `enc`; the `kid` only labels a failure
-  (`UnknownSigningKeyException` / `UnpublishedSigningKeyException` /
-  `SignatureVerificationException`).
-- **`alg` is parsed, never sniffed, and format v2 is mandatory.** A machine
-  file's `alg` is `<encoding>+<signing-suffix>+v2`; the encoding runs to the
-  first `+`, the version marker follows the last `+`, and the suffix is what
-  lies between (`MachineFile.VerifyWithClaims`). A file without `+v2` is
-  refused — a v1 file carried no `exp` inside its signature and derived its
-  AES key without HKDF. `alg` sits outside the signature and is therefore
-  attacker-malleable, which is why it is gated rather than trusted.
+  byte of `enc`. When none verifies, nothing in `enc` is decoded at all: the
+  error is `SignatureVerificationException` naming the kids the set holds.
+- **Inputs are parsed strictly.** File certificates and payloads, offline
+  proof payloads, the signed response envelope and body, and the signing-key
+  list refuse duplicated keys (compared case-insensitively, because properties
+  bind case-insensitively), `NaN`/`Infinity`, strings that are not valid text
+  and trailing data; an out-of-range number or unreadable text is the SDK's own
+  typed error, never a runtime exception. A clock before the Unix epoch fails closed, and
+  `default(ProofMaxAge)` is refused: only `ProofMaxAge.Unlimited` turns the
+  proof age check off.
+- **`alg` is matched exactly, never sniffed.** Both file formats accept only
+  `base64+ml-dsa-87` and `aes-256-gcm+ml-dsa-87`, by ordinal comparison at
+  `Parse`. `alg` sits outside the signature (and outside the context string),
+  so it is attacker-malleable; it only selects plain or encrypted decoding and
+  can never select a different verifier.
 - **An encrypted machine file's `enc` is two base64 halves, not one blob.**
   It is `<nonce_b64>.<ciphertext_b64>`, decoded independently, with the GCM
   tag already inside the second half — unlike a license file, whose encrypted
   `enc` really is a single `base64(nonce || ciphertext || tag)`. The signature
   is checked over the whole `enc` string before either half is decoded.
-- **Verification fails closed.** License files are Ed25519-only
-  (`src/Tamga.Sdk/Checkout/LicenseFile.cs::LicenseFile.Verify`). Machine files
-  dispatch on the `LicenseScheme` you pass in, never on the file's own
-  self-declared `alg`
-  (`src/Tamga.Sdk/Checkout/MachineFile.cs::MachineFile.Verify`) — two distinct
-  RSA schemes share one `alg` suffix on the wire, so trusting that string
-  would be an algorithm-confusion hole. The file's `alg` suffix is a
-  cross-check only: a file that contradicts the scheme you passed is refused,
-  but it can never widen it. ECDSA verification pins the P-256 curve
-  (`src/Tamga.Sdk/Crypto/Ecdsa.cs::Ecdsa.Verify`).
-- **Public keys are accepted in the encodings the server actually emits.**
-  Ed25519 is a raw 32-byte key; ECDSA P-256 is a raw 65-byte SEC1 uncompressed
-  point (`0x04 || X || Y`), not SPKI DER; RSA is accepted as either PKCS#1
-  `RSAPublicKey` DER or X.509 `SubjectPublicKeyInfo` DER, because the server
-  produces both for the same key depending on which code path you got it from
-  (`src/Tamga.Sdk/Crypto/Ecdsa.cs::Ecdsa.TryImportPublicKey`,
-  `src/Tamga.Sdk/Crypto/Rsa.cs::Rsa.TryImportPublicKey`).
+- **One signature algorithm: ML-DSA-87, with a context string per format.**
+  Every file, proof and signed response is ML-DSA-87 (FIPS 204, pure, hedged),
+  4627-byte signatures, verified under the FIPS 204 context string of its
+  format (`src/Tamga.Sdk/Crypto/MlDsa87.cs`):
+
+  | Format | Context string |
+  |---|---|
+  | License file | `tamga/license-file/v1` |
+  | Machine file | `tamga/machine-file/v1` |
+  | Offline proof | `tamga/offline-proof/v3` |
+  | Signed validation response | `tamga/validation-response/v1` |
+
+  The context comes from the API you call (`LicenseFile`, `MachineFile`,
+  `ProofV3Verifier`, response signing), never from the file. The
+  `-----BEGIN LICENSE FILE-----` / `-----BEGIN MACHINE FILE-----` label is
+  outside the signed bytes, so it is only a gate: `LicenseFile.Parse` refuses
+  a machine file and vice versa, and a relabelled file still fails, because
+  its signature was made under the other context. An empty or foreign context
+  never verifies.
+- **Public keys are SubjectPublicKeyInfo DER.** The account's
+  `mlDsa87PublicKey` (and a key-set row's `publicKey`) is standard base64 of a
+  2614-byte SPKI: the fixed 22-byte prefix
+  `30820a32300b060960864801650304031303820a2100` and the 2592-byte raw key.
+  Anything else — another length, another prefix, a raw key, a key for another
+  algorithm — is refused before it reaches the library. A key's `kid` is the lower-case hex of the first 8 bytes of
+  SHA-384 over the decoded SPKI bytes.
 - **Signatures cover the base64 string, not the decoded bytes.** Both file
   formats sign the UTF-8 bytes of the `enc` base64 string itself
   (`LicenseFile.Verify`, `MachineFile.Verify`). Any reimplementation that
   hashes the decoded payload will reject every genuine file.
-- **Prefer offline proof v2.** `GenerateOfflineProofAsync` returns
-  `MachineProof.ProofV2` (`null` from an older server) next to the v1x0
-  proof; `VerifyV2` checks an Ed25519 signature (over the middle segment,
-  before anything is decoded) against your key set, then the account, machine,
-  fingerprint, optional license/product, `suspended`, `iat` and a **required**
-  `ProofMaxAge` (`ProofMaxAge.Unlimited` is an explicit choice). The v1x0 proof
-  below is deprecated: it is permanent and bound to no license or product.
+- **Offline proofs are `v3.` only.** `GenerateOfflineProofAsync` returns a
+  `MachineProof`; `Verify` checks the ML-DSA-87 signature (over the ASCII of
+  the middle segment, before anything is decoded) against your key set, then
+  the account, machine, fingerprint, optional license/product, `suspended`,
+  `iat` and a **required** `ProofMaxAge` (`ProofMaxAge.Unlimited` is an
+  explicit choice).
 - **Secrets never print.** Every auth record, `License.Key`, `ValidateByKeyRequest`
   and `LicenseAttributes` redact their credential in `ToString`, and a
   transport error on `QueryToken`/`QueryAuth` auth has the query string
@@ -707,10 +732,6 @@ server's `> 0 && <= 31536000` range check
   (`ACTIVATION_ROLLBACK_FAILED`) carries both the rejection and the delete
   failure. `CheckOutLicenseAsync`/`CheckOutMachineAsync`
   default to `encrypt: true` under license-key authentication.
-- **Offline proofs v1x0 are always RSA-2048 PKCS#1 v1.5 / SHA-256**, over a
-  recursively alphabetically key-sorted canonical JSON payload
-  (`src/Tamga.Sdk/Proof.cs::MachineProof.BuildSignedPayload`,
-  `MachineProof.Verify`) — the ordering the server's own serializer produces.
 - **HTTP 429 is retried with backoff.**
   `src/Tamga.Sdk/Transport.cs::TamgaTransport.SendWithRetryAsync` retries a
   rate-limited request using jittered exponential backoff
@@ -724,6 +745,49 @@ server's `> 0 && <= 31536000` range check
 
 Vulnerability reporting and the full threat model live in
 [SECURITY.md](SECURITY.md).
+
+## Upgrading to the ML-DSA-87 contract
+
+This release follows the server's move to ML-DSA-87 (FIPS 204), a
+post-quantum signature, for everything it signs. It is a breaking change for
+anything signed before the server upgrade, with no transition period: the
+server and the SDK must be upgraded together. This section is the only place
+in this README that names the removed algorithms.
+
+- **Removed verification paths.** Ed25519, ECDSA P-256, the never-released
+  ECDSA P-384 draft, and every RSA scheme. Files carrying any `alg` other than
+  `base64+ml-dsa-87` / `aes-256-gcm+ml-dsa-87` (including the `+v2` suffix)
+  are refused with `UnsupportedAlgorithmException`; check them out again.
+- **Removed proofs.** The `v1x0.` RSA proof and the `v2.` Ed25519 proof
+  (`meta.proof_v2`). `MachineProof` and `ProofV3Verifier` handle `v3.` only.
+- **Signed validation responses moved into the body.** The SDK now sends
+  `Tamga-Accept-Signature: algorithm="ml-dsa-87"; nonce="…"` and verifies the
+  `{"meta":{"signed":{…}}}` envelope; the `Content-Digest`, `Signature-Input`
+  and `Signature` response headers are gone. Verification uses only the key
+  the signature's `keyid` names, and only when that key is live (see the
+  trust anchor rule).
+- **Public key.** Pin the account's `mlDsa87PublicKey` (or a `GET
+  /signing-keys` row with `algorithm: "ml_dsa_87"`) in your build, replacing
+  the old key. On its first start after the upgrade the server generates an
+  ML-DSA-87 key for every account and retires the old keys.
+- **API changes.** `LicenseScheme` has one signing member, `MlDsa87Sign`
+  (wire value `ML_DSA_87_SIGN`; an unset scheme means the same); any other
+  wire value reads as `Unknown`. `MachineFile.Verify`, `VerifyAndDecrypt`,
+  `VerifyWithClaims` and `VerifyWithKeySet` no longer take a `LicenseScheme`.
+  `MachineProof.Verify` now takes a key set and `ProofV3Expectations`. Removed:
+  the `Crypto.Ed25519`, `Crypto.Rsa` and `Crypto.Ecdsa` helpers;
+  `ProofV2Verifier`, `ProofV2Expectations`, `VerifiedProofV2`,
+  `MachineProof.ProofV2`, `VerifyV2`, `BuildSignedPayload` and
+  `RawSignatureBase64`; the `SigningKey` Ed25519 members; and
+  `UnpublishedSigningKeyException` / `SigningKeyNotApplicableException`, and
+  `UnknownSigningKeyException` with its `SigningKeySelectionException` base
+  (a key-set failure is now always `SignatureVerificationException`).
+  New: `Tamga.Sdk.Crypto.MlDsa87`, `SigningContext`, `ProofV3Verifier`,
+  `ProofV3Expectations`, `VerifiedProofV3` and the `SigningKey` ML-DSA-87
+  members (`MlDsa87Algorithm`, `IsMlDsa87`, `IsLive`, `FromMlDsa87PublicKey`),
+  `ProofMaxAge.IsUnlimited`.
+- **Runtime.** Still `net8.0` and `net10.0`. `NSec.Cryptography` is replaced
+  by `BouncyCastle.Cryptography` 2.7.0.
 
 ## Known gaps
 

@@ -28,10 +28,9 @@ public sealed record MachineFileCertificate
     public required string Sig { get; init; }
 
     /// <summary>
-    /// The algorithm identifier reported by the server:
-    /// <c>&lt;encoding&gt;+&lt;signing-suffix&gt;+v2</c>, e.g. <c>base64+ed25519+v2</c> or
-    /// <c>aes-256-gcm+rsa-pss-sha256+v2</c>. NEVER used to select the verifier — see
-    /// <see cref="MachineFile"/>'s type-level remarks.
+    /// The algorithm identifier reported by the server: exactly <c>base64+ml-dsa-87</c> or
+    /// <c>aes-256-gcm+ml-dsa-87</c>. Read only to branch on encryption — the signature
+    /// scheme is pinned to ML-DSA-87 whatever this says; see <see cref="MachineFile"/>'s type-level remarks.
     /// </summary>
     [JsonPropertyName("alg")]
     public required string Alg { get; init; }
@@ -39,7 +38,7 @@ public sealed record MachineFileCertificate
 
 /// <summary>
 /// The <c>{"data": &lt;MachineResource&gt;, "meta": &lt;claims&gt;}</c> payload embedded in a
-/// format-v2 <c>.machine</c> file.
+/// <c>.machine</c> file.
 /// </summary>
 public sealed record MachineFilePayload
 {
@@ -50,7 +49,7 @@ public sealed record MachineFilePayload
     /// <summary>
     /// The claims that were covered by the signature (<c>iat</c>/<c>exp</c>/<c>jti</c>/<c>kid</c>).
     /// Machine files carry the same <see cref="LicenseFileClaims"/> shape as <c>.lic</c> files —
-    /// the server builds both from one type. Absent only on a pre-v2 file, which is rejected.
+    /// the server builds both from one type. A payload without them is rejected.
     /// </summary>
     [JsonPropertyName("meta")]
     public LicenseFileClaims? Meta { get; init; }
@@ -63,37 +62,30 @@ public sealed record MachineFilePayload
 /// &lt;base64 of JSON: { "enc": "&lt;base64&gt;", "sig": "&lt;base64 sig&gt;", "alg": "..." }&gt;
 /// -----END MACHINE FILE-----
 /// </code>
-/// Same inner <c>{enc, sig, alg}</c> JSON shape as <see cref="LicenseFile"/>, but NOT the same
-/// <c>enc</c> encoding and NOT a fixed signature scheme — see the remarks.
+/// Same inner <c>{enc, sig, alg}</c> JSON shape and the same signature as <see cref="LicenseFile"/>
+/// (ML-DSA-87, 4627 bytes, over <c>enc</c>'s string bytes — but under the machine-file context
+/// string <c>tamga/machine-file/v1</c>, not the licence one), and NOT the same
+/// <c>enc</c> encoding for an encrypted file — see the remarks.
 /// </summary>
 /// <remarks>
-/// GOTCHA: signing scheme is taken from the LICENSE's <c>scheme</c> field
-/// (<see cref="LicenseScheme"/>), NOT hardcoded Ed25519 like license checkout (§E). This type's
-/// verify dispatch selects Ed25519 / RSA-PKCS1 / RSA-PSS / ECDSA-P256 based on a caller-supplied
-/// <see cref="LicenseScheme"/> parameter — NEVER by parsing this file's own <c>alg</c> string,
-/// since <c>RSA_2048_PKCS1_SIGN</c> and <c>RSA_2048_JWT_RS256</c> both serialize to the same
-/// <c>"rsa-sha256"</c> <c>alg</c> suffix server-side (an algorithm-confusion risk if dispatch were
-/// keyed on the self-declared string instead of the caller's own trusted scheme value). An unset
-/// license scheme (<see cref="LicenseScheme.None"/>) defaults to Ed25519, matching server behavior.
-/// The <c>alg</c> suffix is a CROSS-CHECK only: a file that disagrees with the caller about how it
-/// was signed is refused, but it can never widen what the caller asked for.
+/// <c>alg</c> is exactly <c>base64+ml-dsa-87</c> (plain) or <c>aes-256-gcm+ml-dsa-87</c>
+/// (encrypted), compared as whole strings. Any other value — every file a pre-ML-DSA server
+/// issued, and the old <c>+v2</c> suffix — is refused by <see cref="Parse"/> with
+/// <see cref="UnsupportedAlgorithmException"/>, before any key or signature is known. There is no
+/// scheme argument and no fallback: machine files are signed by the account's active ML-DSA-87 key
+/// exactly like license files, whatever the license's own <c>scheme</c> says. <c>alg</c> is NOT
+/// covered by the signature (the server signs <c>enc</c>'s bytes only), so it is attacker-malleable —
+/// which is exactly why it is gated rather than trusted.
 ///
-/// <c>RSA_2048_JWT_RS256</c> is explicitly rejected server-side for machine files
-/// (<c>422 SCHEME_NOT_SUPPORTED</c>) — this type's verifier does NOT implement or attempt
-/// JWT/RS256 verification for machine files; it throws <see cref="SchemeNotSupportedException"/>
-/// up front, before any parsing, rather than silently no-op-ing.
+/// The public key is the account's <c>SubjectPublicKeyInfo</c> DER (2614 bytes), the same key that
+/// verifies license files, offline proofs and signed validation responses.
 ///
-/// FORMAT v2 IS MANDATORY. <c>alg</c> is <c>&lt;encoding&gt;+&lt;signing-suffix&gt;+v2</c>: the
-/// encoding prefix runs to the FIRST <c>+</c>, the version marker follows the LAST <c>+</c>, and
-/// the signing suffix is everything between. Both <c>aes-256-gcm</c> and <c>rsa-pss-sha256</c>
-/// contain hyphens and the suffix itself can contain them, so nothing here may be recovered by
-/// substring sniffing — a <c>Contains("base64")</c> test happily accepts <c>xbase64+ed25519+v3</c>.
-/// A file with no <c>+v2</c> is rejected outright by <c>Parse</c>, before any scheme or key is
-/// known: a v1 file carried no <c>exp</c> inside its signature and derived its AES key by
-/// zero-padding the license key instead of HKDF, so accepting one silently reinstates both
-/// weaknesses. Note <c>alg</c> is NOT covered by the signature (the server signs <c>enc</c>'s
-/// bytes only), so it is attacker-malleable — which is exactly why it is gated rather than
-/// trusted.
+/// CONTEXT AND LABEL. The caller chose this type, so the file must be a machine file: <see cref="Parse"/>
+/// requires the <c>-----BEGIN MACHINE FILE-----</c> label (a licence file, or anything else, is an
+/// <see cref="OfflineFileFormatException"/>) and the signature is always checked under
+/// <see cref="SigningContext.MachineFile"/>. The label is outside the signed bytes, so it only gates;
+/// it never picks the context. A licence file relabelled as a machine file still fails, because its
+/// signature was made under the licence-file context.
 ///
 /// ENCRYPTED PAYLOAD LAYOUT. An encrypted <c>enc</c> is
 /// <c>"&lt;nonce_b64&gt;.&lt;ciphertext_b64&gt;"</c>: two separately base64-encoded halves, the
@@ -111,28 +103,11 @@ public sealed record MachineFilePayload
 /// fingerprint. GOTCHA: <c>ttl</c> is server-validated
 /// <c>&gt; 0 &amp;&amp; &lt;= 31536000</c> (365 days) — the SDK's checkout call validates this
 /// client-side too, to fail fast, in addition to handling the server's <c>422 TTL_INVALID</c>.
-///
-/// PUBLIC KEY ENCODING is not uniform, because the server does not hand out one encoding:
-/// Ed25519 is a raw 32-byte key; ECDSA P-256 is a raw 65-byte SEC1 uncompressed point
-/// (<c>0x04 || X || Y</c>); RSA is accepted as either PKCS#1 <c>RSAPublicKey</c> DER (what
-/// <c>license_signing::extract_public_key</c> produces) or X.509 <c>SubjectPublicKeyInfo</c> DER
-/// (what the account resource's <c>public_key</c> attribute carries). For ECDSA the curve is
-/// pinned to P-256 by this SDK rather than read out of the caller's bytes, and
-/// <see cref="Ecdsa.Verify"/> re-checks it.
 /// </remarks>
 public sealed class MachineFile
 {
     private const string BeginMarker = "-----BEGIN MACHINE FILE-----";
     private const string EndMarker = "-----END MACHINE FILE-----";
-
-    /// <summary>The mandatory format-version marker after the last <c>+</c> of <c>alg</c>.</summary>
-    private const string FormatVersionMarker = "v2";
-
-    /// <summary>The <c>alg</c> encoding prefix for a plain (unencrypted) payload.</summary>
-    private const string PlainEncodingPrefix = "base64";
-
-    /// <summary>The <c>alg</c> encoding prefix for an AES-256-GCM payload.</summary>
-    private const string EncryptedEncodingPrefix = "aes-256-gcm";
 
     /// <summary>The separator between the two base64 halves of an encrypted <c>enc</c>.</summary>
     private const char EncryptedPartSeparator = '.';
@@ -148,9 +123,9 @@ public sealed class MachineFile
         Certificate = certificate;
     }
 
-    /// <summary>Parses a PEM-wrapped <c>.machine</c> file and enforces the <c>alg</c> grammar, the mandatory <c>+v2</c> marker and the encoding prefix. Does NOT verify the signature and does NOT cross-check the signing suffix against a scheme — that needs the caller's scheme and happens in <see cref="VerifyWithClaims(LicenseScheme, ReadOnlySpan{byte}, string, string, long)"/>.</summary>
+    /// <summary>Parses a PEM-wrapped <c>.machine</c> file and enforces that <c>alg</c> is exactly <c>base64+ml-dsa-87</c> or <c>aes-256-gcm+ml-dsa-87</c>. Does NOT verify the signature.</summary>
     /// <exception cref="OfflineFileFormatException">The PEM envelope or inner JSON is malformed.</exception>
-    /// <exception cref="UnsupportedAlgorithmException"><c>alg</c> is not <c>&lt;base64|aes-256-gcm&gt;+&lt;signing-suffix&gt;+v2</c> — including every pre-v2 file.</exception>
+    /// <exception cref="UnsupportedAlgorithmException"><c>alg</c> is neither of the two ML-DSA-87 values — including every file a pre-ML-DSA server issued and every old <c>+v2</c> one.</exception>
     public static MachineFile Parse(string pem)
     {
         var inner = PemEnvelope.Strip(pem, BeginMarker, EndMarker);
@@ -167,9 +142,10 @@ public sealed class MachineFile
         MachineFileCertificate? cert;
         try
         {
+            StrictJson.Validate(jsonBytes);
             cert = JsonSerializer.Deserialize<MachineFileCertificate>(jsonBytes, TamgaJsonOptions.Default);
         }
-        catch (JsonException ex)
+        catch (Exception ex) when (StrictJson.IsInputFailure(ex))
         {
             throw new OfflineFileFormatException($"Machine file certificate JSON is malformed: {ex.Message}");
         }
@@ -186,10 +162,9 @@ public sealed class MachineFile
             throw new OfflineFileFormatException("Machine file certificate is missing 'enc', 'sig' or 'alg'.");
         }
 
-        // The format gate — grammar, +v2 marker, encoding prefix — before any scheme, key or
-        // signature is known. The signing-suffix cross-check needs the caller's scheme and stays
-        // on the verifying path (audit D17).
-        _ = ParseAlg(cert.Alg);
+        // The format gate, before any key or signature is known (audit D17). Result discarded: the
+        // same parser decides plain-vs-encrypted later, from the same string.
+        _ = ParseIsEncrypted(cert.Alg);
 
         return new MachineFile(cert);
     }
@@ -209,38 +184,25 @@ public sealed class MachineFile
     }
 
     /// <summary>
-    /// Verifies the signature against the account's public key, dispatching by the caller-supplied
-    /// <paramref name="scheme"/> — NEVER by parsing this file's own <c>alg</c> string. See
-    /// type-level remarks for the algorithm-confusion rationale.
+    /// Verifies the ML-DSA-87 signature, under the machine-file context string, against the account's
+    /// public key (SubjectPublicKeyInfo DER, 2614 bytes). Any other key encoding answers
+    /// <see langword="false"/>.
     /// </summary>
     /// <remarks>
     /// SIGNATURE ONLY. This answers "were these bytes signed by that key", which is a true
-    /// statement whatever <c>alg</c> claims. It deliberately does NOT apply the format-v2 gate or
-    /// the <c>alg</c> cross-check — those are policy, they live in
-    /// <see cref="VerifyWithClaims(LicenseScheme, ReadOnlySpan{byte}, string, string, long)"/>, and a caller who wants the whole contract enforced must go
-    /// through <see cref="VerifyAndDecrypt(LicenseScheme, ReadOnlySpan{byte}, string, string)"/>
-    /// rather than treating a <see langword="true"/> here as "this file is good".
+    /// statement whatever <c>alg</c> claims. It deliberately does NOT apply the <c>alg</c> gate —
+    /// <see cref="Parse"/> does — and a caller who wants the whole contract enforced must go
+    /// through <see cref="VerifyAndDecrypt(ReadOnlySpan{byte}, string, string)"/> rather than
+    /// treating a <see langword="true"/> here as "this file is good".
     /// </remarks>
-    /// <exception cref="SchemeNotSupportedException"><paramref name="scheme"/> is <see cref="LicenseScheme.Rsa2048JwtRs256"/> — never implemented for machine files.</exception>
-    public bool Verify(LicenseScheme scheme, ReadOnlySpan<byte> publicKey)
+    public bool Verify(ReadOnlySpan<byte> publicKey)
     {
-        RejectJwtRs256(scheme);
-
         if (!TryDecodeSignature(out var signature))
         {
             return false;
         }
 
-        var message = Encoding.UTF8.GetBytes(Certificate.Enc);
-
-        return scheme switch
-        {
-            LicenseScheme.None or LicenseScheme.Ed25519Sign => Ed25519.Verify(publicKey, message, signature),
-            LicenseScheme.Rsa2048Pkcs1Sign => VerifyRsa(publicKey, message, signature, RSASignaturePadding.Pkcs1),
-            LicenseScheme.Rsa2048Pkcs1PssSign => VerifyRsa(publicKey, message, signature, RSASignaturePadding.Pss),
-            LicenseScheme.EcdsaP256Sign => VerifyEcdsa(publicKey, message, signature),
-            _ => throw new UnsupportedAlgorithmException($"Unsupported license scheme for machine file verification: {scheme}."),
-        };
+        return MlDsa87.Verify(publicKey, SigningContext.MachineFile, Encoding.UTF8.GetBytes(Certificate.Enc), signature);
     }
 
     /// <summary>Base64-decodes <c>sig</c>; <see langword="false"/> (never a throw) when it is not base64, which every caller treats as a failed verification.</summary>
@@ -258,41 +220,25 @@ public sealed class MachineFile
         }
     }
 
-    private static bool VerifyRsa(ReadOnlySpan<byte> publicKey, ReadOnlySpan<byte> message, ReadOnlySpan<byte> signature, RSASignaturePadding padding)
-    {
-        using var rsa = Rsa.TryImportPublicKey(publicKey);
-        return rsa is not null && rsa.VerifyData(message, signature, HashAlgorithmName.SHA256, padding);
-    }
-
-    private static bool VerifyEcdsa(ReadOnlySpan<byte> publicKey, ReadOnlySpan<byte> message, ReadOnlySpan<byte> signature)
-    {
-        using var ecdsa = Ecdsa.TryImportPublicKey(publicKey);
-        return ecdsa is not null && Ecdsa.Verify(ecdsa, message, signature);
-    }
-
     /// <summary>
-    /// Full verify pipeline: verifies the signature (fails closed), rejects anything that is not
-    /// format v2 or whose <c>alg</c> contradicts <paramref name="scheme"/>, decrypts (AES-256-GCM
+    /// Full verify pipeline: verifies the ML-DSA-87 signature (fails closed), decrypts (AES-256-GCM
     /// under the HKDF-derived key — see <see cref="Hkdf"/>) or plain-decodes the <c>enc</c>
     /// payload, enforces the signed <c>exp</c> claim, and parses the embedded
     /// <c>{"data": &lt;MachineResource&gt;, "meta": &lt;claims&gt;}</c> JSON. Uses the local
     /// clock; the overload taking <c>nowUnixSeconds</c> lets a caller supply a trusted timestamp
     /// instead.
     /// </summary>
-    /// <param name="scheme">The license's signing scheme — drives verifier dispatch, see type-level remarks.</param>
-    /// <param name="publicKey">The account's public key, in the format documented on the type.</param>
+    /// <param name="publicKey">The account's ML-DSA-87 public key as SubjectPublicKeyInfo DER (2614 bytes).</param>
     /// <param name="licenseKey">The license key — HKDF input keying material for an encrypted file.</param>
     /// <param name="fingerprint">The target machine's fingerprint — HKDF <c>info</c> for an encrypted file. Decryption fails closed (AES-GCM auth failure) if this doesn't match the machine the file was issued for.</param>
-    /// <exception cref="SchemeNotSupportedException"><paramref name="scheme"/> is <see cref="LicenseScheme.Rsa2048JwtRs256"/>.</exception>
     /// <exception cref="SignatureVerificationException">Signature verification failed — the file may be forged or corrupted. As its subclass <see cref="LicenseKeyMismatchException"/>: the signature verified and the encrypted payload did not open under the supplied key material.</exception>
-    /// <exception cref="UnsupportedAlgorithmException"><c>alg</c> names a signing suffix that contradicts <paramref name="scheme"/>. (A malformed or pre-v2 <c>alg</c> never reaches here — <see cref="Parse"/> refuses it.)</exception>
     /// <exception cref="LicenseFileExpiredException">The signature verified but the signed <c>exp</c> claim has passed, allowing 60 seconds of clock skew.</exception>
     /// <exception cref="OfflineFileFormatException">The decrypted/decoded payload is not valid JSON in the expected shape, or carries no signed <c>meta</c> claims.</exception>
-    public Machine VerifyAndDecrypt(LicenseScheme scheme, ReadOnlySpan<byte> publicKey, string licenseKey, string fingerprint)
-        => VerifyAndDecrypt(scheme, publicKey, licenseKey, fingerprint, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+    public Machine VerifyAndDecrypt(ReadOnlySpan<byte> publicKey, string licenseKey, string fingerprint)
+        => VerifyAndDecrypt(publicKey, licenseKey, fingerprint, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
 
     /// <summary>
-    /// As <see cref="VerifyAndDecrypt(LicenseScheme, ReadOnlySpan{byte}, string, string)"/>, with
+    /// As <see cref="VerifyAndDecrypt(ReadOnlySpan{byte}, string, string)"/>, with
     /// the current time supplied by the caller.
     /// </summary>
     /// <remarks>
@@ -301,28 +247,26 @@ public sealed class MachineFile
     /// system clock back to revive an expired file — can pass that instead of trusting the local
     /// clock, which on an offline-licensing client is under the attacker's control by definition.
     /// </remarks>
-    public Machine VerifyAndDecrypt(LicenseScheme scheme, ReadOnlySpan<byte> publicKey, string licenseKey, string fingerprint, long nowUnixSeconds)
-        => VerifyWithClaims(scheme, publicKey, licenseKey, fingerprint, nowUnixSeconds).Machine;
+    public Machine VerifyAndDecrypt(ReadOnlySpan<byte> publicKey, string licenseKey, string fingerprint, long nowUnixSeconds)
+        => VerifyWithClaims(publicKey, licenseKey, fingerprint, nowUnixSeconds).Machine;
 
     /// <summary>
-    /// As <see cref="VerifyAndDecrypt(LicenseScheme, ReadOnlySpan{byte}, string, string)"/>, also
+    /// As <see cref="VerifyAndDecrypt(ReadOnlySpan{byte}, string, string)"/>, also
     /// returning the signed claims. Use this for <c>jti</c> replay detection or <c>kid</c>
     /// key-rotation bookkeeping. Expiry is enforced either way — it is not opt-in.
     /// </summary>
-    /// <param name="scheme">The license's signing scheme — drives verifier dispatch.</param>
-    /// <param name="publicKey">The account's public key, in the format documented on the type.</param>
+    /// <param name="publicKey">The account's ML-DSA-87 public key as SubjectPublicKeyInfo DER (2614 bytes).</param>
     /// <param name="licenseKey">The license key — HKDF input keying material for an encrypted file.</param>
     /// <param name="fingerprint">The target machine's fingerprint — HKDF <c>info</c> for an encrypted file.</param>
     /// <param name="nowUnixSeconds">The current time, seconds since the Unix epoch, used for the <c>exp</c> check.</param>
     /// <returns>The machine carried by the file, together with the claims that were inside the signed bytes.</returns>
     public (Machine Machine, LicenseFileClaims Claims) VerifyWithClaims(
-        LicenseScheme scheme,
         ReadOnlySpan<byte> publicKey,
         string licenseKey,
         string fingerprint,
         long nowUnixSeconds)
     {
-        var verified = VerifyCore(scheme, publicKey, licenseKey, fingerprint, new MachineVerifyOptions(), nowUnixSeconds);
+        var verified = VerifyCore(publicKey, licenseKey, fingerprint, new MachineVerifyOptions(), nowUnixSeconds);
         return (verified.Machine, verified.Claims);
     }
 
@@ -333,40 +277,33 @@ public sealed class MachineFile
     /// <see cref="MachineVerifyOptions.TimeProvider"/>.
     /// </summary>
     public VerifiedMachineFile VerifyWithClaims(
-        LicenseScheme scheme,
         ReadOnlySpan<byte> publicKey,
         string licenseKey,
         string fingerprint,
         MachineVerifyOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
-        return VerifyCore(scheme, publicKey, licenseKey, fingerprint, options, options.NowUnixSeconds());
+        return VerifyCore(publicKey, licenseKey, fingerprint, options, options.NowUnixSeconds());
     }
 
-    /// <summary>As <see cref="VerifyWithClaims(LicenseScheme, ReadOnlySpan{byte}, string, string, MachineVerifyOptions)"/>, returning only the machine.</summary>
-    public Machine VerifyAndDecrypt(LicenseScheme scheme, ReadOnlySpan<byte> publicKey, string licenseKey, string fingerprint, MachineVerifyOptions options)
-        => VerifyWithClaims(scheme, publicKey, licenseKey, fingerprint, options).Machine;
+    /// <summary>As <see cref="VerifyWithClaims(ReadOnlySpan{byte}, string, string, MachineVerifyOptions)"/>, returning only the machine.</summary>
+    public Machine VerifyAndDecrypt(ReadOnlySpan<byte> publicKey, string licenseKey, string fingerprint, MachineVerifyOptions options)
+        => VerifyWithClaims(publicKey, licenseKey, fingerprint, options).Machine;
 
     private VerifiedMachineFile VerifyCore(
-        LicenseScheme scheme,
         ReadOnlySpan<byte> publicKey,
         string licenseKey,
         string fingerprint,
         MachineVerifyOptions options,
         long nowUnixSeconds)
     {
-        // Up front, before anything is parsed: this scheme has no machine-file verifier and never
-        // will. `alg` cannot tell it apart from RSA_2048_PKCS1_SIGN — both serialize to
-        // `rsa-sha256` — so the refusal has to come from the caller's own scheme value.
-        RejectJwtRs256(scheme);
-
-        if (!Verify(scheme, publicKey))
+        if (!Verify(publicKey))
         {
             throw new SignatureVerificationException("Machine file signature verification failed — the file may be forged or corrupted.");
         }
 
         // Only now is `enc` known to be authentic, so only now may any of it be decoded.
-        return Finish(scheme, licenseKey, fingerprint, options, nowUnixSeconds, key: null);
+        return Finish(licenseKey, fingerprint, options, nowUnixSeconds, key: null);
     }
 
     /// <summary>
@@ -374,69 +311,46 @@ public sealed class MachineFile
     /// key against the signature so a file that predates a key rotation still verifies.
     /// </summary>
     /// <remarks>
-    /// <para>
-    /// ⚠ <b>Ed25519 machine files only</b>, and that is a server property rather than a client
-    /// limitation. The <c>kid</c> claim is computed as
-    /// <c>key_id(account.ed25519_public_key…)</c> unconditionally
-    /// (<c>check_out_machine.rs:127-129</c>), while the file's <em>signing</em> key is chosen by
-    /// the license's scheme (<c>check_out_machine.rs:86-99</c>). For an RSA- or ECDSA-signed file
-    /// those are different keys, and the key-set endpoint publishes Ed25519 keys only in any case.
-    /// Those schemes raise <see cref="SigningKeyNotApplicableException"/>; verify them with
-    /// <see cref="VerifyWithClaims(LicenseScheme, ReadOnlySpan{byte}, string, string, long)"/> and that scheme's own public key. Rotation only ever rotates
-    /// the Ed25519 key, so there is no rotation for them to survive today.
-    /// </para>
-    /// <para>
-    /// Otherwise identical in contract to <see cref="LicenseFile.VerifyWithKeySet(SigningKeySet, string, long)"/>, including
-    /// the order of work: the signature is checked against every usable key over <c>enc</c>'s
-    /// string bytes before anything is split, decoded or decrypted — the same order the
-    /// scheme-taking path has always used. The <c>kid</c> is read only when no key verified, to
-    /// label the failure. After a verified signature an AES-GCM failure is
-    /// <see cref="LicenseKeyMismatchException"/>: wrong license key or wrong fingerprint, not a
-    /// forgery. No <see cref="Machine"/> is ever produced from an unverified payload.
-    /// </para>
+    /// Identical in contract to <see cref="LicenseFile.VerifyWithKeySet(SigningKeySet, string, long)"/>,
+    /// including the order of work: the signature is checked against every usable key over
+    /// <c>enc</c>'s string bytes before anything is split, decoded or decrypted, and nothing is
+    /// decoded at all when no key verifies. After a verified signature an AES-GCM
+    /// failure is <see cref="LicenseKeyMismatchException"/>: wrong license key or wrong fingerprint,
+    /// not a forgery. No <see cref="Machine"/> is ever produced from an unverified payload.
     /// </remarks>
-    /// <param name="scheme">The license's signing scheme. Must be Ed25519 (or <see cref="LicenseScheme.None"/>, which signs with Ed25519).</param>
     /// <param name="signingKeys">The trusted key set.</param>
     /// <param name="licenseKey">The license key — HKDF input keying material for an encrypted file.</param>
     /// <param name="fingerprint">The target machine's fingerprint — HKDF <c>info</c> for an encrypted file.</param>
     /// <param name="nowUnixSeconds">The current time, seconds since the Unix epoch, used for the <c>exp</c> check.</param>
     /// <returns>The machine, the signed claims, and the key that verified the signature.</returns>
-    /// <exception cref="SigningKeyNotApplicableException"><paramref name="scheme"/> is RSA or ECDSA — its <c>kid</c> does not name its signing key.</exception>
-    /// <exception cref="SchemeNotSupportedException"><paramref name="scheme"/> is <see cref="LicenseScheme.Rsa2048JwtRs256"/>.</exception>
-    /// <exception cref="UnknownSigningKeyException">No key verified and the file's <c>kid</c> names no key in <paramref name="signingKeys"/> — refresh the set; this is not a signature failure.</exception>
-    /// <exception cref="UnpublishedSigningKeyException">No key verified and the file's <c>kid</c> is <see cref="Crypto.Ed25519.UnpublishedAccountKeyId"/>.</exception>
-    /// <exception cref="SignatureVerificationException">No key verified and the <c>kid</c> names a held key or is unreadable — the file is forged or corrupted.</exception>
+    /// <exception cref="SignatureVerificationException">No key in <paramref name="signingKeys"/> verified the signature; the message lists the held <c>kid</c>s.</exception>
     /// <exception cref="LicenseKeyMismatchException">A key verified; the AES-256-GCM payload did not open under <paramref name="licenseKey"/> and <paramref name="fingerprint"/>.</exception>
-    /// <exception cref="UnsupportedAlgorithmException"><c>alg</c>'s signing suffix contradicts <paramref name="scheme"/> (checked after the signature; a malformed or pre-v2 <c>alg</c> was refused by <see cref="Parse"/>).</exception>
     /// <exception cref="LicenseFileExpiredException">The signed <c>exp</c> claim has passed, allowing 60 seconds of clock skew.</exception>
     public (Machine Machine, LicenseFileClaims Claims, SigningKey Key) VerifyWithKeySet(
-        LicenseScheme scheme,
         SigningKeySet signingKeys,
         string licenseKey,
         string fingerprint,
         long nowUnixSeconds)
     {
-        var verified = VerifyWithKeySetCore(scheme, signingKeys, licenseKey, fingerprint, new MachineVerifyOptions(), nowUnixSeconds);
+        var verified = VerifyWithKeySetCore(signingKeys, licenseKey, fingerprint, new MachineVerifyOptions(), nowUnixSeconds);
         return (verified.Machine, verified.Claims, verified.Key!);
     }
 
     /// <summary>
     /// As the key-set overload above, applying the application's <paramref name="options"/> in the
-    /// documented order (see <see cref="VerifyWithClaims(LicenseScheme, ReadOnlySpan{byte}, string, string, MachineVerifyOptions)"/>).
+    /// documented order (see <see cref="VerifyWithClaims(ReadOnlySpan{byte}, string, string, MachineVerifyOptions)"/>).
     /// </summary>
     public VerifiedMachineFile VerifyWithKeySet(
-        LicenseScheme scheme,
         SigningKeySet signingKeys,
         string licenseKey,
         string fingerprint,
         MachineVerifyOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
-        return VerifyWithKeySetCore(scheme, signingKeys, licenseKey, fingerprint, options, options.NowUnixSeconds());
+        return VerifyWithKeySetCore(signingKeys, licenseKey, fingerprint, options, options.NowUnixSeconds());
     }
 
     private VerifiedMachineFile VerifyWithKeySetCore(
-        LicenseScheme scheme,
         SigningKeySet signingKeys,
         string licenseKey,
         string fingerprint,
@@ -445,88 +359,55 @@ public sealed class MachineFile
     {
         ArgumentNullException.ThrowIfNull(signingKeys);
 
-        // Same refusal, and for the same reason, as the scheme-taking path: this scheme has no
-        // machine-file verifier and `alg` cannot tell it apart from RSA_2048_PKCS1_SIGN.
-        RejectJwtRs256(scheme);
-
-        // Refused BEFORE any key is tried. For these schemes the kid names the account's Ed25519
-        // key while the signature was made with an RSA or ECDSA key, and only Ed25519 keys are
-        // ever published, so no key in any set could verify the file — it would be reported as
-        // forged.
-        if (scheme is not (LicenseScheme.Ed25519Sign or LicenseScheme.None))
-        {
-            throw new SigningKeyNotApplicableException(scheme);
-        }
-
         // Signature first, against every usable key, over `enc`'s STRING bytes — before the
         // encrypted halves are split, decoded or decrypted. (alg's grammar was gated by Parse.)
         SigningKey? verifiedKey = null;
         if (TryDecodeSignature(out var signature))
         {
             var message = Encoding.UTF8.GetBytes(Certificate.Enc);
-            verifiedKey = signingKeys.FindVerifyingKey(publicKey => Ed25519.Verify(publicKey, message, signature));
+            verifiedKey = signingKeys.FindVerifyingKey(publicKey => MlDsa87.Verify(publicKey, SigningContext.MachineFile, message, signature));
         }
 
         if (verifiedKey is null)
         {
-            throw signingKeys.UnverifiableFileFailure(TryReadUnverifiedKeyId(scheme, licenseKey, fingerprint), "Machine file");
+            throw signingKeys.NoKeyVerified("Machine file");
         }
 
         // Only now is `enc` known to be authentic, so only now may any of it be decoded.
-        return Finish(scheme, licenseKey, fingerprint, options, nowUnixSeconds, verifiedKey);
+        return Finish(licenseKey, fingerprint, options, nowUnixSeconds, verifiedKey);
     }
 
     /// <summary>
-    /// Reads the <c>kid</c> from a payload NO held key has vouched for, or <see langword="null"/>
-    /// when it cannot be read. Used only to label a failure — never to select a key.
+    /// As <see cref="VerifyWithKeySet(SigningKeySet, string, string, long)"/>, using the local clock and returning just the machine.
     /// </summary>
-    private string? TryReadUnverifiedKeyId(LicenseScheme scheme, string licenseKey, string fingerprint)
-    {
-        try
-        {
-            var keyId = ParsePayload(DecodePayloadJson(scheme, licenseKey, fingerprint)).Meta!.KeyId;
-            return string.IsNullOrEmpty(keyId) ? null : keyId;
-        }
-        catch (Exception ex) when (ex is OfflineFileFormatException or UnsupportedAlgorithmException or SignatureVerificationException)
-        {
-            return null;
-        }
-    }
-
-    /// <summary>
-    /// As <see cref="VerifyWithKeySet(LicenseScheme, SigningKeySet, string, string, long)"/>, using the local clock and returning just the machine.
-    /// </summary>
-    /// <param name="scheme">The license's signing scheme. Must be Ed25519.</param>
     /// <param name="signingKeys">The trusted key set.</param>
     /// <param name="licenseKey">The license key — HKDF input keying material for an encrypted file.</param>
     /// <param name="fingerprint">The target machine's fingerprint — HKDF <c>info</c> for an encrypted file.</param>
-    public Machine VerifyAndDecrypt(LicenseScheme scheme, SigningKeySet signingKeys, string licenseKey, string fingerprint)
-        => VerifyAndDecrypt(scheme, signingKeys, licenseKey, fingerprint, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+    public Machine VerifyAndDecrypt(SigningKeySet signingKeys, string licenseKey, string fingerprint)
+        => VerifyAndDecrypt(signingKeys, licenseKey, fingerprint, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
 
     /// <summary>
-    /// As <see cref="VerifyAndDecrypt(LicenseScheme, SigningKeySet, string, string)"/>, with the
+    /// As <see cref="VerifyAndDecrypt(SigningKeySet, string, string)"/>, with the
     /// current time supplied by the caller.
     /// </summary>
-    /// <param name="scheme">The license's signing scheme. Must be Ed25519.</param>
     /// <param name="signingKeys">The trusted key set.</param>
     /// <param name="licenseKey">The license key — HKDF input keying material for an encrypted file.</param>
     /// <param name="fingerprint">The target machine's fingerprint — HKDF <c>info</c> for an encrypted file.</param>
     /// <param name="nowUnixSeconds">The current time, seconds since the Unix epoch.</param>
-    public Machine VerifyAndDecrypt(LicenseScheme scheme, SigningKeySet signingKeys, string licenseKey, string fingerprint, long nowUnixSeconds)
-        => VerifyWithKeySet(scheme, signingKeys, licenseKey, fingerprint, nowUnixSeconds).Machine;
+    public Machine VerifyAndDecrypt(SigningKeySet signingKeys, string licenseKey, string fingerprint, long nowUnixSeconds)
+        => VerifyWithKeySet(signingKeys, licenseKey, fingerprint, nowUnixSeconds).Machine;
 
     /// <summary>
-    /// Enforces the <c>alg</c> grammar/scheme cross-check and returns the payload JSON bytes,
-    /// decrypting when <c>alg</c> says so.
+    /// Enforces the <c>alg</c> gate and returns the payload JSON bytes, decrypting when <c>alg</c>
+    /// says so.
     /// </summary>
     /// <remarks>
-    /// Extracted so the scheme-key and key-set paths share one implementation. Two copies would
-    /// drift, and a drift in <see cref="ParseIsEncrypted"/>'s grammar check is an
-    /// algorithm-confusion bug.
+    /// Extracted so the single-key and key-set paths share one implementation. Two copies would
+    /// drift, and a drift in <see cref="ParseIsEncrypted"/>'s check is an algorithm-confusion bug.
     /// </remarks>
-    private byte[] DecodePayloadJson(LicenseScheme scheme, string licenseKey, string fingerprint)
+    private byte[] DecodePayloadJson(string licenseKey, string fingerprint)
     {
-        var isEncrypted = ParseIsEncrypted(Certificate.Alg, scheme);
+        var isEncrypted = ParseIsEncrypted(Certificate.Alg);
 
         return isEncrypted
             ? DecryptPayload(Certificate.Enc, licenseKey, fingerprint)
@@ -539,9 +420,10 @@ public sealed class MachineFile
         MachineFilePayload? payload;
         try
         {
+            StrictJson.Validate(jsonBytes);
             payload = JsonSerializer.Deserialize<MachineFilePayload>(jsonBytes, TamgaJsonOptions.Default);
         }
-        catch (JsonException ex)
+        catch (Exception ex) when (StrictJson.IsInputFailure(ex))
         {
             throw new OfflineFileFormatException($"Machine file payload JSON is malformed: {ex.Message}");
         }
@@ -551,12 +433,12 @@ public sealed class MachineFile
             throw new OfflineFileFormatException("Machine file payload was empty.");
         }
 
-        // Second line behind the alg gate: a v2 file must not reach the expiry check with nothing
+        // Second line behind the alg gate: a file must not reach the expiry check with nothing
         // to check.
         if (payload.Meta is null)
         {
             throw new OfflineFileFormatException(
-                "Machine file payload is missing the signed 'meta' claims (this looks like a pre-v2 file).");
+                "Machine file payload is missing the signed 'meta' claims.");
         }
 
         // An explicit `"data": null` binds despite `required`; only the server's key can sign one.
@@ -573,20 +455,24 @@ public sealed class MachineFile
     /// fingerprint compare, time, license/policy. Runs only on a file whose signature verified.
     /// </summary>
     private VerifiedMachineFile Finish(
-        LicenseScheme scheme,
         string licenseKey,
         string fingerprint,
         MachineVerifyOptions options,
         long nowUnixSeconds,
         SigningKey? key)
     {
-        var isEncrypted = ParseIsEncrypted(Certificate.Alg, scheme);
+        if (nowUnixSeconds < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(nowUnixSeconds), nowUnixSeconds, "The clock is before the Unix epoch; refusing to verify against it.");
+        }
+
+        var isEncrypted = ParseIsEncrypted(Certificate.Alg);
         if (options.RequireEncrypted && !isEncrypted)
         {
             throw new FileEncryptionRequiredException("Machine file");
         }
 
-        var jsonBytes = DecodePayloadJson(scheme, licenseKey, fingerprint);
+        var jsonBytes = DecodePayloadJson(licenseKey, fingerprint);
         var payload = ParsePayload(jsonBytes);
         var meta = payload.Meta!;
         var machine = Machine.FromResource(payload.Data);
@@ -652,88 +538,23 @@ public sealed class MachineFile
         }
     }
 
-    private static void RejectJwtRs256(LicenseScheme scheme)
-    {
-        if (scheme == LicenseScheme.Rsa2048JwtRs256)
-        {
-            throw new SchemeNotSupportedException(
-                "RSA_2048_JWT_RS256 is rejected server-side for machine files (422 SCHEME_NOT_SUPPORTED) and is not implemented client-side either — this SDK never attempts JWT/RS256 verification.");
-        }
-    }
-
     /// <summary>
-    /// Parses <c>alg</c> as <c>&lt;encoding&gt;+&lt;signing-suffix&gt;+v2</c> — grammar, version
-    /// marker and encoding prefix — and returns whether the payload is encrypted together with the
-    /// (not yet cross-checked) signing suffix. Runs at <see cref="Parse"/>, with no scheme in hand.
+    /// Returns whether the payload is encrypted from <c>alg</c>, which must be EXACTLY one of the
+    /// two ML-DSA-87 values — an ordinal comparison, no prefix or suffix sniffing.
     /// </summary>
     /// <remarks>
-    /// Split at the FIRST <c>+</c> for the encoding and the LAST <c>+</c> for the version marker;
-    /// the suffix is what remains in between. Anchoring on both ends is what makes this immune to
-    /// the hyphens inside <c>aes-256-gcm</c>, <c>rsa-pss-sha256</c> and <c>ecdsa-p256</c>, and to
-    /// a padded lookalike such as <c>xbase64+ed25519+v2junk</c> that a substring test waves
-    /// through.
+    /// One definition with <see cref="LicenseFile"/>: the two file types share their <c>alg</c>
+    /// grammar, and two copies would drift. <c>alg</c> is attacker-malleable (it is outside the
+    /// signature), so it only ever chooses between plain and AES-256-GCM decoding — never a
+    /// verifier.
     /// </remarks>
-    private static (bool IsEncrypted, string SigningSuffix) ParseAlg(string alg)
+    private static bool ParseIsEncrypted(string alg) => alg switch
     {
-        var firstPlus = alg.IndexOf('+');
-        var lastPlus = alg.LastIndexOf('+');
-        if (firstPlus <= 0 || lastPlus <= firstPlus)
-        {
-            throw new UnsupportedAlgorithmException(
-                $"Unsupported machine file algorithm: '{alg}'. Expected '<encoding>+<signing-suffix>+{FormatVersionMarker}'.");
-        }
-
-        var version = alg[(lastPlus + 1)..];
-        if (!string.Equals(version, FormatVersionMarker, StringComparison.Ordinal))
-        {
-            throw new UnsupportedAlgorithmException(
-                $"Unsupported machine file algorithm: '{alg}'. Only format {FormatVersionMarker} is accepted; a pre-v2 file carries no signed expiry and derives its key without HKDF.");
-        }
-
-        var encoding = alg[..firstPlus];
-        var isEncrypted = encoding switch
-        {
-            EncryptedEncodingPrefix => true,
-            PlainEncodingPrefix => false,
-            _ => throw new UnsupportedAlgorithmException(
-                $"Unsupported machine file algorithm: '{alg}'. Encoding prefix must be exactly '{PlainEncodingPrefix}' or '{EncryptedEncodingPrefix}'."),
-        };
-
-        return (isEncrypted, alg[(firstPlus + 1)..lastPlus]);
-    }
-
-    /// <summary>
-    /// The scheme-aware half: re-parses <c>alg</c> (same parser <see cref="Parse"/> ran) and
-    /// refuses a signing suffix that contradicts the caller's <paramref name="scheme"/>. The
-    /// suffix is a cross-check only; it never picks a verifier.
-    /// </summary>
-    private static bool ParseIsEncrypted(string alg, LicenseScheme scheme)
-    {
-        var (isEncrypted, signingSuffix) = ParseAlg(alg);
-        var expectedSuffix = ExpectedSigningSuffix(scheme);
-        if (!string.Equals(signingSuffix, expectedSuffix, StringComparison.Ordinal))
-        {
-            throw new UnsupportedAlgorithmException(
-                $"Machine file algorithm '{alg}' declares signing suffix '{signingSuffix}', but the license scheme {scheme} signs with '{expectedSuffix}'.");
-        }
-
-        return isEncrypted;
-    }
-
-    /// <summary>
-    /// The <c>alg</c> signing suffix the server emits for a given scheme
-    /// (<c>machine_file.rs:119-126</c>). Note <c>rsa-sha256</c> covers BOTH
-    /// <see cref="LicenseScheme.Rsa2048Pkcs1Sign"/> and <see cref="LicenseScheme.Rsa2048JwtRs256"/>
-    /// server-side, which is why this map is only ever used to reject a contradiction and never to
-    /// pick a verifier.
-    /// </summary>
-    private static string ExpectedSigningSuffix(LicenseScheme scheme) => scheme switch
-    {
-        LicenseScheme.None or LicenseScheme.Ed25519Sign => "ed25519",
-        LicenseScheme.EcdsaP256Sign => "ecdsa-p256",
-        LicenseScheme.Rsa2048Pkcs1Sign => "rsa-sha256",
-        LicenseScheme.Rsa2048Pkcs1PssSign => "rsa-pss-sha256",
-        _ => throw new UnsupportedAlgorithmException($"Unsupported license scheme for machine file verification: {scheme}."),
+        LicenseFile.PlainAlg => false,
+        LicenseFile.EncryptedAlg => true,
+        _ => throw new UnsupportedAlgorithmException(
+            $"Unsupported machine file algorithm: '{alg}'. Expected exactly '{LicenseFile.PlainAlg}' or '{LicenseFile.EncryptedAlg}'; " +
+            "a file carrying any other alg (including the '+v2' suffix) was issued by a server from before the ML-DSA-87 migration and no longer verifies."),
     };
 
     private static byte[] DecodePlainPayload(string enc)
@@ -799,9 +620,8 @@ public sealed class MachineFile
         }
         catch (AuthenticationTagMismatchException ex)
         {
-            // Every caller has verified the signature before reaching here (TryReadUnverifiedKeyId
-            // is the exception, and it swallows this). The ciphertext is the server's; the HKDF
-            // inputs — license key, fingerprint — are what can be wrong.
+            // Every caller has verified the signature before reaching here. The ciphertext is the
+            // server's; the HKDF inputs — license key, fingerprint — are what can be wrong.
             throw new LicenseKeyMismatchException(
                 "Machine file decryption failed authentication: the signature verified, so the payload is the server's, " +
                 "and the AES-256-GCM key derived from the supplied license key and fingerprint does not open it — " +

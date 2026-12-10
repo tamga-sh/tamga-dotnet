@@ -15,7 +15,7 @@ public sealed partial class TamgaClient
 
     /// <summary>
     /// <c>POST /machines/{id}/actions/generate-offline-proof</c> — generates an offline proof,
-    /// parsing the returned <c>meta.proof</c> (<c>"v1x0.&lt;base64 signature&gt;"</c>) into a
+    /// wrapping the returned <c>meta.proof</c> (<c>"v3.&lt;payload&gt;.&lt;signature&gt;"</c>) in a
     /// <see cref="MachineProof"/>. <paramref name="dataset"/> defaults to an empty object.
     /// </summary>
     /// <remarks>
@@ -28,6 +28,7 @@ public sealed partial class TamgaClient
     /// restriction, so the usual split is: generate server-side with a privileged credential, ship
     /// the proof to the embedded client, verify there.
     /// </remarks>
+    /// <exception cref="UnsupportedAlgorithmException">The server returned a proof that is not <c>v3.</c> — a server from before the ML-DSA-87 migration.</exception>
     /// <exception cref="DatasetInvalidException"><c>422 DATASET_INVALID</c> — the server rejected <paramref name="dataset"/>.</exception>
     /// <exception cref="ArgumentException"><paramref name="dataset"/> is a non-null <see cref="JsonNode"/> that isn't a JSON object (e.g. an array or a scalar value) — the wire contract is <c>{ "meta": { "dataset": {...} } }</c>, an object.</exception>
     public async Task<MachineProof> GenerateOfflineProofAsync(
@@ -74,9 +75,6 @@ public sealed partial class TamgaClient
             throw new TamgaApiException(new TamgaApiError { Status = 200, Code = "MISSING_PROOF", Detail = "Offline proof response had no meta.proof." });
         }
 
-        var proof = MachineProof.Parse(proofString);
-        return meta.TryGetProperty("proof_v2", out var v2) && v2.ValueKind == JsonValueKind.String
-            ? proof.WithProofV2(v2.GetString())
-            : proof;
+        return MachineProof.Parse(proofString);
     }
 }

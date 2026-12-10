@@ -2,6 +2,7 @@ using System.Text.Json;
 using Tamga.Sdk.Checkout;
 using Tamga.Sdk.Crypto;
 using Tamga.Sdk.Models;
+using Tamga.Sdk.Tests.Support;
 using Xunit;
 
 namespace Tamga.Sdk.Tests.Checkout;
@@ -12,10 +13,12 @@ namespace Tamga.Sdk.Tests.Checkout;
 /// </summary>
 public class SigningKeySetTests
 {
-    private const string ZeroKeyB64 = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
-    private const string ZeroKeyKid = "51643eac9777b63a";
-    private const string SequentialKeyB64 = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
-    private const string SequentialKeyKid = "905f28def18eaac0";
+    // Two real ML-DSA-87 SPKIs from the shared vectors: a pinned key is validated strictly (length
+    // and SPKI prefix), so placeholder bytes do not build a set.
+    private static readonly string FirstKeyB64 = MlDsaVectors.PublicKeyB64;
+    private static readonly string FirstKeyKid = MlDsaVectors.Kid;
+    private static readonly string SecondKeyB64 = MlDsaVectors.OtherPublicKeyB64;
+    private static readonly string SecondKeyKid = MlDsa87.KeyId(MlDsaVectors.OtherPublicKeyB64);
 
     private static SigningKeyResource Resource(string id, string algorithm, string publicKey, string status = "retired") =>
         JsonSerializer.Deserialize<SigningKeyResource>(
@@ -36,12 +39,12 @@ public class SigningKeySetTests
     [Fact]
     public void FromPublicKeys_IndexesAPinnedKeyByItsComputedId()
     {
-        var set = SigningKeySet.FromPublicKeys(ZeroKeyB64);
+        var set = SigningKeySet.FromPublicKeys(FirstKeyB64);
 
         Assert.Equal(1, set.Count);
         Assert.False(set.IsEmpty);
-        Assert.NotNull(set.Find(ZeroKeyKid));
-        Assert.Equal(new[] { ZeroKeyKid }, set.KeyIds);
+        Assert.NotNull(set.Find(FirstKeyKid));
+        Assert.Equal(new[] { FirstKeyKid }, set.KeyIds);
     }
 
     /// <summary>
@@ -53,38 +56,34 @@ public class SigningKeySetTests
     {
         Assert.Throws<ArgumentException>(() => SigningKeySet.FromPublicKeys("not base64 at all"));
         Assert.Throws<ArgumentException>(() => SigningKeySet.FromPublicKeys("QUJD"));
+        // A 32-byte raw key (the old Ed25519 shape) is not an ML-DSA-87 SPKI.
+        Assert.Throws<ArgumentException>(() => SigningKeySet.FromPublicKeys("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="));
         Assert.Throws<ArgumentException>(() => SigningKeySet.FromPublicKeys(new string[] { null! }));
     }
 
-    /// <summary>The server's <c>id</c> IS the kid; nothing is hashed on the fetched path.</summary>
-    [Fact]
-    public void FromResources_TakesTheKidFromTheResourceId_NotFromALocalHash()
-    {
-        var set = SigningKeySet.FromResources(new[] { Resource("deadbeefdeadbeef", "ed25519", ZeroKeyB64) });
-
-        Assert.NotNull(set.Find("deadbeefdeadbeef"));
-        Assert.Null(set.Find(ZeroKeyKid));
-    }
-
     /// <summary>
-    /// The local computation is a cross-check, not the index. A disagreement is surfaced without
-    /// failing the fetch or stranding the key.
+    /// The kid is computed from each row's SPKI; a row whose served id differs is skipped, so a
+    /// served id can never make a key answer to a kid that is not its own.
     /// </summary>
     [Fact]
-    public void FromResources_ReportsAKeyWhoseServedIdDisagreesWithTheComputedOne()
+    public void FromResources_SkipsAKeyWhoseServedIdDisagreesWithTheComputedOne()
     {
         var set = SigningKeySet.FromResources(new[]
         {
-            Resource("deadbeefdeadbeef", "ed25519", ZeroKeyB64),
-            Resource(SequentialKeyKid, "ed25519", SequentialKeyB64),
+            Resource("deadbeefdeadbeef", "ml_dsa_87", FirstKeyB64),
+            Resource(SecondKeyKid, "ml_dsa_87", SecondKeyB64),
         });
 
         var inconsistent = Assert.Single(set.InconsistentKeys);
         Assert.Equal("deadbeefdeadbeef", inconsistent.KeyId);
-        Assert.Equal(ZeroKeyKid, inconsistent.ComputedKeyId);
+        Assert.Equal(FirstKeyKid, inconsistent.ComputedKeyId);
 
-        // Surfaced, not fatal: it is still indexed under the served id.
-        Assert.NotNull(set.Find("deadbeefdeadbeef"));
+        Assert.Null(set.Find("deadbeefdeadbeef"));
+        Assert.Null(set.Find(FirstKeyKid));
+        Assert.Equal(new[] { SecondKeyKid }, set.KeyIds);
+        Assert.Equal(2, set.Keys.Count);
+        var first = Convert.FromBase64String(FirstKeyB64);
+        Assert.Null(set.FindVerifyingKey(publicKey => publicKey.AsSpan().SequenceEqual(first)));
     }
 
     [Fact]
@@ -92,8 +91,8 @@ public class SigningKeySetTests
     {
         var set = SigningKeySet.FromResources(new[]
         {
-            Resource(ZeroKeyKid, "ed25519", ZeroKeyB64),
-            Resource(SequentialKeyKid, "ed25519", SequentialKeyB64),
+            Resource(FirstKeyKid, "ml_dsa_87", FirstKeyB64),
+            Resource(SecondKeyKid, "ml_dsa_87", SecondKeyB64),
         });
 
         Assert.Empty(set.InconsistentKeys);
@@ -109,13 +108,13 @@ public class SigningKeySetTests
     {
         var set = SigningKeySet.FromResources(new[]
         {
-            Resource("0000000000000000", "ml-dsa-44", ZeroKeyB64),
-            Resource("1111111111111111", "ed25519", "!!!not base64!!!"),
-            Resource("2222222222222222", "ed25519", ZeroKeyB64),
+            Resource("0000000000000000", "ed25519", FirstKeyB64),
+            Resource("1111111111111111", "ml_dsa_87", "!!!not base64!!!"),
+            Resource(FirstKeyKid, "ml_dsa_87", FirstKeyB64),
         });
 
         Assert.Equal(1, set.Count);
-        Assert.NotNull(set.Find("2222222222222222"));
+        Assert.NotNull(set.Find(FirstKeyKid));
         Assert.Null(set.Find("0000000000000000"));
         Assert.Null(set.Find("1111111111111111"));
 
@@ -130,24 +129,24 @@ public class SigningKeySetTests
     {
         var set = SigningKeySet.FromResources(new[]
         {
-            Resource(ZeroKeyKid, "ed25519", ZeroKeyB64, status: "retired"),
-            Resource(SequentialKeyKid, "ed25519", SequentialKeyB64, status: "active"),
+            Resource(FirstKeyKid, "ml_dsa_87", FirstKeyB64, status: "retired"),
+            Resource(SecondKeyKid, "ml_dsa_87", SecondKeyB64, status: "active"),
         });
 
         Assert.Equal(2, set.Count);
-        var retired = set.Find(ZeroKeyKid);
+        var retired = set.Find(FirstKeyKid);
         Assert.NotNull(retired);
         Assert.True(retired!.IsRetired);
-        Assert.False(set.Find(SequentialKeyKid)!.IsRetired);
+        Assert.False(set.Find(SecondKeyKid)!.IsRetired);
     }
 
     [Fact]
     public void Find_MatchesExactly_AndIsCaseSensitive()
     {
-        var set = SigningKeySet.FromPublicKeys(ZeroKeyB64);
+        var set = SigningKeySet.FromPublicKeys(FirstKeyB64);
 
-        Assert.Null(set.Find(ZeroKeyKid.ToUpperInvariant()));
-        Assert.Null(set.Find(ZeroKeyKid[..^1]));
+        Assert.Null(set.Find(FirstKeyKid.ToUpperInvariant()));
+        Assert.Null(set.Find(FirstKeyKid[..^1]));
         Assert.Null(set.Find(""));
         Assert.Null(set.Find(null!));
     }
@@ -157,7 +156,7 @@ public class SigningKeySetTests
     {
         Assert.True(SigningKeySet.Empty.IsEmpty);
         Assert.Equal(0, SigningKeySet.Empty.Count);
-        Assert.Null(SigningKeySet.Empty.Find(ZeroKeyKid));
+        Assert.Null(SigningKeySet.Empty.Find(FirstKeyKid));
         Assert.Empty(SigningKeySet.FromResources(Array.Empty<SigningKeyResource>()).Keys);
         Assert.Equal(0, SigningKeySet.FromPublicKeys(Array.Empty<string>()).Count);
     }
@@ -180,31 +179,31 @@ public class SigningKeySetTests
     {
         var set = SigningKeySet.FromResources(new[]
         {
-            Resource("0000000000000000", "ml-dsa-44", ZeroKeyB64),      // unusable: not Ed25519
-            Resource("1111111111111111", "ed25519", "!!!not base64!!!"), // unusable: undecodable
-            Resource(ZeroKeyKid, "ed25519", ZeroKeyB64),
-            Resource(SequentialKeyKid, "ed25519", SequentialKeyB64),
+            Resource("0000000000000000", "ed25519", FirstKeyB64),         // unusable: a retired algorithm
+            Resource("1111111111111111", "ml_dsa_87", "!!!not base64!!!"), // unusable: undecodable
+            Resource(FirstKeyKid, "ml_dsa_87", FirstKeyB64),
+            Resource(SecondKeyKid, "ml_dsa_87", SecondKeyB64),
         });
         var tried = new List<byte[]>();
 
-        var found = set.FindVerifyingKey(publicKey => { tried.Add(publicKey); return publicKey[0] == 0x00 && publicKey[1] == 0x01; });
+        var second = Convert.FromBase64String(SecondKeyB64);
+        var found = set.FindVerifyingKey(publicKey => { tried.Add(publicKey); return publicKey.AsSpan().SequenceEqual(second); });
 
-        Assert.Equal(SequentialKeyKid, found!.KeyId);
+        Assert.Equal(SecondKeyKid, found!.KeyId);
         Assert.Equal(2, tried.Count);
         Assert.Null(set.FindVerifyingKey(_ => false));
         Assert.Null(SigningKeySet.Empty.FindVerifyingKey(_ => true));
     }
 
     [Fact]
-    public void UnverifiableFileFailure_LabelsByTheClaimedKid()
+    public void NoKeyVerified_NamesTheHeldKids_AndTheInputKind()
     {
-        var set = SigningKeySet.FromPublicKeys(ZeroKeyB64);
+        var set = SigningKeySet.FromPublicKeys(FirstKeyB64);
 
-        Assert.IsType<SignatureVerificationException>(set.UnverifiableFileFailure(null, "License file"));
-        Assert.IsType<SignatureVerificationException>(set.UnverifiableFileFailure("", "License file"));
-        Assert.IsType<SignatureVerificationException>(set.UnverifiableFileFailure(ZeroKeyKid, "License file"));       // held → forged
-        Assert.IsType<UnknownSigningKeyException>(set.UnverifiableFileFailure(SequentialKeyKid, "License file"));     // not held
-        Assert.IsType<UnpublishedSigningKeyException>(set.UnverifiableFileFailure(Ed25519.UnpublishedAccountKeyId, "License file"));
-        Assert.Contains("Machine file", set.UnverifiableFileFailure(null, "Machine file").Message, StringComparison.Ordinal);
+        var ex = set.NoKeyVerified("Machine file");
+        Assert.Equal(typeof(SignatureVerificationException), ex.GetType());
+        Assert.StartsWith("Machine file signature verification failed against every usable key", ex.Message, StringComparison.Ordinal);
+        Assert.Contains(FirstKeyKid, ex.Message, StringComparison.Ordinal);
+        Assert.Contains("the set held no usable key", SigningKeySet.Empty.NoKeyVerified("Offline proof").Message, StringComparison.Ordinal);
     }
 }

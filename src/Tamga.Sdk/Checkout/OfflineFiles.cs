@@ -29,8 +29,8 @@ public static class OfflineFiles
     /// On top of each file's own checks it requires <c>machine.license_id == license.id</c>
     /// (<see cref="LicenseMismatchException"/>), <c>machine.policy_id == license.policy_id</c>
     /// (<see cref="PolicyMismatchException"/>) and the machine file's fingerprint to equal the
-    /// caller's (<see cref="FingerprintMismatchException"/>). Machine files verify with
-    /// <see cref="LicenseScheme.Ed25519Sign"/>, the only scheme the key-set path accepts.
+    /// caller's (<see cref="FingerprintMismatchException"/>). Both files verify against the same
+    /// account key set (ML-DSA-87), each under its own context string.
     /// </remarks>
     public static VerifiedLicenseAndMachine VerifyLicenseAndMachine(
         string licensePem,
@@ -56,7 +56,7 @@ public static class OfflineFiles
             TimeProvider = options.TimeProvider,
         };
         var machine = MachineFile.Parse(machinePem)
-            .VerifyWithKeySet(LicenseScheme.Ed25519Sign, keySet, licenseKey, fingerprint, machineOptions);
+            .VerifyWithKeySet(keySet, licenseKey, fingerprint, machineOptions);
 
         if (!string.Equals(machine.Machine.Fingerprint, fingerprint, StringComparison.Ordinal))
         {

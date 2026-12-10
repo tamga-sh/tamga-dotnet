@@ -193,7 +193,7 @@ public sealed record LicenseAttributes
     [JsonPropertyName("protected")]
     public bool Protected { get; init; }
 
-    /// <summary>The license's key/checkout signing scheme, if one is set on the license itself.</summary>
+    /// <summary>The license's signing scheme, if one is set on the license itself: <c>ML_DSA_87_SIGN</c> or <see langword="null"/> (which means the same). Kept as the wire string so an unexpected value is never lost.</summary>
     [JsonPropertyName("scheme")]
     public string? Scheme { get; init; }
 
@@ -274,7 +274,7 @@ public sealed record License
     /// <summary>The license's expiration timestamp, if any.</summary>
     public DateTimeOffset? Expiry { get; init; }
 
-    /// <summary>The license's key/checkout signing scheme, if one is set on the license itself.</summary>
+    /// <summary>The license's signing scheme, if one is set on the license itself: <c>ML_DSA_87_SIGN</c> or <see langword="null"/> (which means the same). Kept as the wire string so an unexpected value is never lost.</summary>
     public string? Scheme { get; init; }
 
     /// <summary>Whether the license key is stored encrypted.</summary>
@@ -423,8 +423,8 @@ public sealed record LicenseFilePayload
     public required JsonApiResource<LicenseAttributes> Data { get; init; }
 
     /// <summary>
-    /// The claims that were covered by the signature. Absent only on a pre-v2 file, which is
-    /// rejected.
+    /// The claims that were covered by the signature. Always present on a file that
+    /// verified: a payload without it is rejected.
     /// </summary>
     [JsonPropertyName("meta")]
     public LicenseFileClaims? Meta { get; init; }

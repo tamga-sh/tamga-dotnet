@@ -108,17 +108,67 @@ public class PolicyTests
         Assert.Equal(CheckInInterval.Day, JsonSerializer.Deserialize<CheckInInterval>("\"fortnightly\""));
     }
 
-    [Theory]
-    [InlineData("ED25519_SIGN", LicenseScheme.Ed25519Sign)]
-    [InlineData("RSA_2048_PKCS1_SIGN", LicenseScheme.Rsa2048Pkcs1Sign)]
-    [InlineData("RSA_2048_PKCS1_PSS_SIGN", LicenseScheme.Rsa2048Pkcs1PssSign)]
-    [InlineData("ECDSA_P256_SIGN", LicenseScheme.EcdsaP256Sign)]
-    [InlineData("RSA_2048_JWT_RS256", LicenseScheme.Rsa2048JwtRs256)]
-    public void LicenseScheme_RoundTrips_AllFiveVariants(string wire, LicenseScheme expected)
+    [Fact]
+    public void LicenseScheme_RoundTrips_MlDsa87Sign()
     {
-        var deserialized = JsonSerializer.Deserialize<LicenseScheme>($"\"{wire}\"");
-        Assert.Equal(expected, deserialized);
-        Assert.Equal($"\"{wire}\"", JsonSerializer.Serialize(expected));
+        Assert.Equal(LicenseScheme.MlDsa87Sign, JsonSerializer.Deserialize<LicenseScheme>("\"ML_DSA_87_SIGN\""));
+        Assert.Equal("\"ML_DSA_87_SIGN\"", JsonSerializer.Serialize(LicenseScheme.MlDsa87Sign));
+    }
+
+    [Theory]
+    [InlineData("ED25519_SIGN")]
+    [InlineData("ECDSA_P256_SIGN")]
+    [InlineData("RSA_2048_PKCS1_SIGN")]
+    [InlineData("RSA_2048_PKCS1_PSS_SIGN")]
+    [InlineData("RSA_2048_JWT_RS256")]
+    [InlineData("ECDSA_P384_SIGN")]
+    [InlineData("ml_dsa_87_sign")]
+    [InlineData("SOMETHING_NEW")]
+    public void LicenseScheme_MapsAnyOtherString_ToUnknown_NeverNone_AndNeverThrows(string wire)
+    {
+        // `None` means "an unsigned legacy key"; a removed or future scheme must not be read as that.
+        var scheme = JsonSerializer.Deserialize<LicenseScheme>($"\"{wire}\"");
+
+        Assert.Equal(LicenseScheme.Unknown, scheme);
+        Assert.NotEqual(LicenseScheme.None, scheme);
+    }
+
+    [Theory]
+    [InlineData("123")]
+    [InlineData("true")]
+    [InlineData("{\"a\":[1,2]}")]
+    [InlineData("[\"ML_DSA_87_SIGN\"]")]
+    public void LicenseScheme_MapsANonStringToken_ToUnknown_AndConsumesIt(string token)
+    {
+        var holder = JsonSerializer.Deserialize<SchemeHolder>($"{{\"scheme\":{token},\"after\":7}}");
+
+        Assert.Equal(LicenseScheme.Unknown, holder!.Scheme);
+        Assert.Equal(7, holder.After);
+    }
+
+    [Fact]
+    public void LicenseScheme_Unknown_SerializesAsEmpty_SoItNeverEchoesAGuess()
+    {
+        Assert.Equal("\"\"", JsonSerializer.Serialize(LicenseScheme.Unknown));
+    }
+
+    [Fact]
+    public void LicenseScheme_OnAPolicy_IsNoneWhenNullOrAbsent_ThenTheServerMeansMlDsa87()
+    {
+        var withNull = JsonSerializer.Deserialize<Policy>("{\"id\":\"11111111-1111-1111-1111-111111111111\",\"scheme\":null}");
+        var absent = JsonSerializer.Deserialize<Policy>("{\"id\":\"11111111-1111-1111-1111-111111111111\"}");
+
+        Assert.Equal(LicenseScheme.None, withNull!.Scheme);
+        Assert.Equal(LicenseScheme.None, absent!.Scheme);
+    }
+
+    private sealed class SchemeHolder
+    {
+        [System.Text.Json.Serialization.JsonPropertyName("scheme")]
+        public LicenseScheme Scheme { get; set; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("after")]
+        public int After { get; set; }
     }
 
     [Fact]
@@ -138,7 +188,7 @@ public class PolicyTests
             "overage_strategy": "NO_OVERAGE",
             "heartbeat_cull_strategy": "DEACTIVATE_DEAD",
             "heartbeat_resurrection_strategy": "NO_REVIVE",
-            "scheme": "ED25519_SIGN"
+            "scheme": "ML_DSA_87_SIGN"
         }
         """;
 

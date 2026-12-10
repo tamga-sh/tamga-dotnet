@@ -2,10 +2,10 @@ using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using NSec.Cryptography;
 using Tamga.Sdk.Checkout;
 using Tamga.Sdk.Crypto;
 using Tamga.Sdk.Models;
+using Tamga.Sdk.Tests.Support;
 using Xunit;
 
 namespace Tamga.Sdk.Tests.Checkout;
@@ -35,17 +35,17 @@ public class SigningKeyRotationTests
     /// <summary>The server-issued machine-file fixtures were all issued at this instant.</summary>
     private const long FixtureIssuedAt = 1796083200;
 
-    private sealed record Signer(string PublicKeyB64, byte[] PublicKey, Key PrivateKey) : IDisposable
+    private sealed record Signer(string PublicKeyB64, byte[] PublicKey, MlDsaKey PrivateKey) : IDisposable
     {
-        public string Kid => Tamga.Sdk.Crypto.Ed25519.KeyId(PublicKeyB64);
+        public string Kid => Tamga.Sdk.Crypto.MlDsa87.KeyId(PublicKeyB64);
 
         public void Dispose() => PrivateKey.Dispose();
     }
 
     private static Signer NewSigner()
     {
-        var key = Key.Create(SignatureAlgorithm.Ed25519, new KeyCreationParameters { ExportPolicy = KeyExportPolicies.AllowPlaintextExport });
-        var raw = key.PublicKey.Export(KeyBlobFormat.RawPublicKey);
+        var key = new MlDsaKey();
+        var raw = key.Spki;
         return new Signer(Convert.ToBase64String(raw), raw, key);
     }
 
@@ -101,19 +101,19 @@ public class SigningKeyRotationTests
         }.ToJsonString();
     }
 
-    private static string BuildLicensePem(Signer signer, string payloadJson, string alg = "base64+ed25519+v2")
+    private static string BuildLicensePem(Signer signer, string payloadJson, string alg = "base64+ml-dsa-87")
     {
         var enc = Convert.ToBase64String(Encoding.UTF8.GetBytes(payloadJson));
-        var sig = Convert.ToBase64String(SignatureAlgorithm.Ed25519.Sign(signer.PrivateKey, Encoding.UTF8.GetBytes(enc)));
+        var sig = Convert.ToBase64String(signer.PrivateKey.Sign(SigningContext.LicenseFile, Encoding.UTF8.GetBytes(enc)));
         var certJson = JsonSerializer.Serialize(new { enc, sig, alg });
         var body = Convert.ToBase64String(Encoding.UTF8.GetBytes(certJson));
         return $"-----BEGIN LICENSE FILE-----\n{body}\n-----END LICENSE FILE-----";
     }
 
-    private static string BuildMachinePem(Signer signer, string payloadJson, string alg = "base64+ed25519+v2")
+    private static string BuildMachinePem(Signer signer, string payloadJson, string alg = "base64+ml-dsa-87")
     {
         var enc = Convert.ToBase64String(Encoding.UTF8.GetBytes(payloadJson));
-        var sig = Convert.ToBase64String(SignatureAlgorithm.Ed25519.Sign(signer.PrivateKey, Encoding.UTF8.GetBytes(enc)));
+        var sig = Convert.ToBase64String(signer.PrivateKey.Sign(SigningContext.MachineFile, Encoding.UTF8.GetBytes(enc)));
         var certJson = JsonSerializer.Serialize(new { enc, sig, alg });
         var body = Convert.ToBase64String(Encoding.UTF8.GetBytes(certJson));
         return $"-----BEGIN MACHINE FILE-----\n{body}\n-----END MACHINE FILE-----";
@@ -169,62 +169,51 @@ public class SigningKeyRotationTests
         var file = LicenseFile.Parse(BuildLicensePem(oldKey, LicensePayload(Guid.NewGuid(), oldKey.Kid)));
         var activeOnly = SigningKeySet.FromResources(new[] { SigningKeyResourceFor(newKey.Kid, newKey.PublicKeyB64, "active") });
 
-        var ex = Assert.Throws<UnknownSigningKeyException>(
+        var ex = Assert.Throws<SignatureVerificationException>(
             () => file.VerifyWithKeySet(activeOnly, "LIC-ROTATE-1", ClockAtIssue));
 
-        // Still NOT a forgery verdict — the caller is told to refresh, not to refuse.
-        Assert.Equal(oldKey.Kid, ex.KeyId);
-        Assert.Contains("not a signature failure", ex.Message, StringComparison.OrdinalIgnoreCase);
+        AssertNoKeyVerified(ex, "License file", held: [newKey.Kid], notMentioned: oldKey.Kid);
     }
 
     /// <summary>
-    /// The constraint stated in the brief: a file whose <c>kid</c> matches no key in the set must
-    /// fail with a condition DISTINGUISHABLE from "signature is forged".
+    /// No held key verifies → one verdict, whatever the unverified payload claims: an authentic
+    /// file from a key the set lacks and a forgery naming a held key both fail the signature step,
+    /// and neither message carries anything read from the payload (it is never decoded).
     /// </summary>
     [Fact]
-    public void LicenseFile_UnknownKid_IsDistinguishableFromAForgedSignature()
+    public void LicenseFile_NoHeldKeyVerifies_IsOneSignatureVerdict_WithoutReadingTheClaimedKid()
     {
         using var unknownKey = NewSigner();
         using var trustedKey = NewSigner();
-
-        var authentic = LicenseFile.Parse(BuildLicensePem(unknownKey, LicensePayload(Guid.NewGuid(), unknownKey.Kid)));
         var keySet = SigningKeySet.FromPublicKeys(trustedKey.PublicKeyB64);
 
-        // (a) authentic file, key not held → selection failure, NOT a signature failure.
-        var selection = Assert.Throws<UnknownSigningKeyException>(
+        var authentic = LicenseFile.Parse(BuildLicensePem(unknownKey, LicensePayload(Guid.NewGuid(), unknownKey.Kid)));
+        var stale = Assert.Throws<SignatureVerificationException>(
             () => authentic.VerifyWithKeySet(keySet, "LIC-ROTATE-1", ClockAtIssue));
-        Assert.IsAssignableFrom<SigningKeySelectionException>(selection);
-        Assert.IsNotType<SignatureVerificationException>(selection);
+        AssertNoKeyVerified(stale, "License file", held: [trustedKey.Kid], notMentioned: unknownKey.Kid);
 
-        // (b) a file naming a key we DO hold, whose signature was made by another key → forged.
-        var forged = LicenseFile.Parse(BuildLicensePem(unknownKey, LicensePayload(Guid.NewGuid(), trustedKey.Kid)));
+        var forged = LicenseFile.Parse(BuildLicensePem(unknownKey, LicensePayload(Guid.NewGuid(), "e3b0c44298fc1c14")));
         var forgery = Assert.Throws<SignatureVerificationException>(
             () => forged.VerifyWithKeySet(keySet, "LIC-ROTATE-1", ClockAtIssue));
-        Assert.IsNotAssignableFrom<SigningKeySelectionException>(forgery);
-        Assert.Contains("forged or corrupted", forgery.Message, StringComparison.Ordinal);
-        Assert.IsNotType<LicenseKeyMismatchException>(forgery);
+        AssertNoKeyVerified(forgery, "License file", held: [trustedKey.Kid], notMentioned: "e3b0c44298fc1c14");
     }
 
-    /// <summary>
-    /// An account whose key column was never populated signs every file with
-    /// <c>e3b0c44298fc1c14</c>. That is "this server published no key at all", not "your key set is
-    /// stale", and the two must not read the same.
-    /// </summary>
-    [Fact]
-    public void LicenseFile_SignedByAnUnbackfilledAccount_ReportsItsOwnCondition()
+    /// <summary>The single "no key verified" verdict: exact type, failing step, the held kids, and nothing from the payload.</summary>
+    internal static void AssertNoKeyVerified(SignatureVerificationException ex, string what, string[] held, string notMentioned)
     {
-        using var signer = NewSigner();
-        using var trusted = NewSigner();
+        Assert.Equal(typeof(SignatureVerificationException), ex.GetType());
+        Assert.StartsWith($"{what} signature verification failed against every usable key in the supplied key set", ex.Message, StringComparison.Ordinal);
+        foreach (var kid in held)
+        {
+            Assert.Contains(kid, ex.Message, StringComparison.Ordinal);
+        }
 
-        var file = LicenseFile.Parse(BuildLicensePem(signer, LicensePayload(Guid.NewGuid(), Tamga.Sdk.Crypto.Ed25519.UnpublishedAccountKeyId)));
-        var keySet = SigningKeySet.FromPublicKeys(trusted.PublicKeyB64);
+        if (held.Length == 0)
+        {
+            Assert.Contains("the set held no usable key", ex.Message, StringComparison.Ordinal);
+        }
 
-        var ex = Assert.Throws<UnpublishedSigningKeyException>(
-            () => file.VerifyWithKeySet(keySet, "LIC-ROTATE-1", ClockAtIssue));
-
-        Assert.Equal("e3b0c44298fc1c14", ex.KeyId);
-        Assert.IsNotType<UnknownSigningKeyException>(ex);
-        Assert.Contains("no Ed25519 public key", ex.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(notMentioned, ex.Message, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -283,8 +272,8 @@ public class SigningKeyRotationTests
         Buffer.BlockCopy(tag, 0, payload, nonce.Length + ciphertext.Length, tag.Length);
 
         var enc = Convert.ToBase64String(payload);
-        var sig = Convert.ToBase64String(SignatureAlgorithm.Ed25519.Sign(signer.PrivateKey, Encoding.UTF8.GetBytes(enc)));
-        var certJson = JsonSerializer.Serialize(new { enc, sig, alg = "aes-256-gcm+ed25519+v2" });
+        var sig = Convert.ToBase64String(signer.PrivateKey.Sign(SigningContext.LicenseFile, Encoding.UTF8.GetBytes(enc)));
+        var certJson = JsonSerializer.Serialize(new { enc, sig, alg = "aes-256-gcm+ml-dsa-87" });
         var pem = $"-----BEGIN LICENSE FILE-----\n{Convert.ToBase64String(Encoding.UTF8.GetBytes(certJson))}\n-----END LICENSE FILE-----";
 
         var keySet = SigningKeySet.FromPublicKeys(signer.PublicKeyB64);
@@ -317,8 +306,8 @@ public class SigningKeyRotationTests
         Buffer.BlockCopy(tag, 0, payload, nonce.Length + ciphertext.Length, tag.Length);
 
         var enc = Convert.ToBase64String(payload);
-        var sig = Convert.ToBase64String(SignatureAlgorithm.Ed25519.Sign(signer.PrivateKey, Encoding.UTF8.GetBytes(enc)));
-        var certJson = JsonSerializer.Serialize(new { enc, sig, alg = "aes-256-gcm+ed25519+v2" });
+        var sig = Convert.ToBase64String(signer.PrivateKey.Sign(SigningContext.LicenseFile, Encoding.UTF8.GetBytes(enc)));
+        var certJson = JsonSerializer.Serialize(new { enc, sig, alg = "aes-256-gcm+ml-dsa-87" });
         return $"-----BEGIN LICENSE FILE-----\n{Convert.ToBase64String(Encoding.UTF8.GetBytes(certJson))}\n-----END LICENSE FILE-----";
     }
 
@@ -335,17 +324,15 @@ public class SigningKeyRotationTests
         using var trusted = NewSigner();
 
         const string garbageEnc = "!!! not base64 !!!";
-        var sig = Convert.ToBase64String(SignatureAlgorithm.Ed25519.Sign(stranger.PrivateKey, Encoding.UTF8.GetBytes(garbageEnc)));
-        var certJson = JsonSerializer.Serialize(new { enc = garbageEnc, sig, alg = "base64+ed25519+v2" });
+        var sig = Convert.ToBase64String(stranger.PrivateKey.Sign(SigningContext.LicenseFile, Encoding.UTF8.GetBytes(garbageEnc)));
+        var certJson = JsonSerializer.Serialize(new { enc = garbageEnc, sig, alg = "base64+ml-dsa-87" });
         var file = LicenseFile.Parse($"-----BEGIN LICENSE FILE-----\n{Convert.ToBase64String(Encoding.UTF8.GetBytes(certJson))}\n-----END LICENSE FILE-----");
 
         var ex = Assert.Throws<SignatureVerificationException>(
             () => file.VerifyWithKeySet(SigningKeySet.FromPublicKeys(trusted.PublicKeyB64), "unused", ClockAtIssue));
 
-        // The kid was unreadable, so the failure is labelled a signature failure — and it is
-        // exactly the base type, never the wrong-key subclass.
-        Assert.IsType<SignatureVerificationException>(ex);
-        Assert.Contains("could not be read", ex.Message, StringComparison.Ordinal);
+        // Nothing in `enc` was decoded: the one "no key verified" verdict, never the wrong-key subclass.
+        AssertNoKeyVerified(ex, "License file", held: [trusted.Kid], notMentioned: stranger.Kid);
     }
 
     /// <summary>
@@ -363,33 +350,30 @@ public class SigningKeyRotationTests
         var ex = Assert.Throws<LicenseKeyMismatchException>(() => file.VerifyWithKeySet(keySet, "wrong-key", ClockAtIssue));
 
         Assert.IsAssignableFrom<SignatureVerificationException>(ex);
-        Assert.IsNotAssignableFrom<SigningKeySelectionException>(ex);
         Assert.NotNull(ex.InnerException);
 
         // And the same file opens with the right key.
         Assert.Equal("LIC-ROTATE-1", file.VerifyAndDecrypt(keySet, "right-key", ClockAtIssue).Key);
     }
 
-    /// <summary>An encrypted file from a stale key set, correct license key: the kid is read (AES-GCM authenticates it) and says "unknown key", as before.</summary>
+    /// <summary>An encrypted file from a stale key set, correct license key: nothing is decrypted before a key verifies, so it is the same signature verdict.</summary>
     [Fact]
-    public void LicenseFile_KeySetPath_EncryptedFile_StaleKeySet_CorrectLicenseKey_IsUnknownKey()
+    public void LicenseFile_KeySetPath_EncryptedFile_StaleKeySet_CorrectLicenseKey_IsASignatureFailure()
     {
         using var signer = NewSigner();
         using var trusted = NewSigner();
         var file = LicenseFile.Parse(EncryptedLicensePem(signer, LicensePayload(Guid.NewGuid(), signer.Kid), "right-key"));
 
-        var ex = Assert.Throws<UnknownSigningKeyException>(
+        var ex = Assert.Throws<SignatureVerificationException>(
             () => file.VerifyWithKeySet(SigningKeySet.FromPublicKeys(trusted.PublicKeyB64), "right-key", ClockAtIssue));
 
-        Assert.Equal(signer.Kid, ex.KeyId);
-        Assert.Equal(new[] { trusted.Kid }, ex.AvailableKeyIds);
+        AssertNoKeyVerified(ex, "License file", held: [trusted.Kid], notMentioned: signer.Kid);
     }
 
     /// <summary>
     /// An encrypted file from a stale key set AND the wrong license key: no key verifies and the
     /// kid cannot be read, so the only honest label is a signature failure. Not
-    /// LicenseKeyMismatch — that claims a verified signature — and not UnknownSigningKey — no kid
-    /// was read to name.
+    /// LicenseKeyMismatch — that claims a verified signature.
     /// </summary>
     [Fact]
     public void LicenseFile_KeySetPath_EncryptedFile_StaleKeySet_WrongLicenseKey_IsASignatureFailure()
@@ -411,14 +395,14 @@ public class SigningKeyRotationTests
         using var trusted = NewSigner();
 
         const string garbageEnc = "!!! not base64 !!!";
-        var sig = Convert.ToBase64String(SignatureAlgorithm.Ed25519.Sign(stranger.PrivateKey, Encoding.UTF8.GetBytes(garbageEnc)));
-        var certJson = JsonSerializer.Serialize(new { enc = garbageEnc, sig, alg = "base64+ed25519+v2" });
+        var sig = Convert.ToBase64String(stranger.PrivateKey.Sign(SigningContext.MachineFile, Encoding.UTF8.GetBytes(garbageEnc)));
+        var certJson = JsonSerializer.Serialize(new { enc = garbageEnc, sig, alg = "base64+ml-dsa-87" });
         var file = MachineFile.Parse($"-----BEGIN MACHINE FILE-----\n{Convert.ToBase64String(Encoding.UTF8.GetBytes(certJson))}\n-----END MACHINE FILE-----");
 
         var ex = Assert.Throws<SignatureVerificationException>(() => file.VerifyWithKeySet(
-            LicenseScheme.Ed25519Sign, SigningKeySet.FromPublicKeys(trusted.PublicKeyB64), "unused", "fp", ClockAtIssue));
+            SigningKeySet.FromPublicKeys(trusted.PublicKeyB64), "unused", "fp", ClockAtIssue));
 
-        Assert.IsType<SignatureVerificationException>(ex);
+        AssertNoKeyVerified(ex, "Machine file", held: [trusted.Kid], notMentioned: stranger.Kid);
     }
 
     [Fact]
@@ -436,16 +420,16 @@ public class SigningKeyRotationTests
         Buffer.BlockCopy(ciphertext, 0, ciphertextAndTag, 0, ciphertext.Length);
         Buffer.BlockCopy(tag, 0, ciphertextAndTag, ciphertext.Length, tag.Length);
         var enc = $"{Convert.ToBase64String(nonce)}.{Convert.ToBase64String(ciphertextAndTag)}";
-        var sig = Convert.ToBase64String(SignatureAlgorithm.Ed25519.Sign(signer.PrivateKey, Encoding.UTF8.GetBytes(enc)));
-        var certJson = JsonSerializer.Serialize(new { enc, sig, alg = "aes-256-gcm+ed25519+v2" });
+        var sig = Convert.ToBase64String(signer.PrivateKey.Sign(SigningContext.MachineFile, Encoding.UTF8.GetBytes(enc)));
+        var certJson = JsonSerializer.Serialize(new { enc, sig, alg = "aes-256-gcm+ml-dsa-87" });
         var file = MachineFile.Parse($"-----BEGIN MACHINE FILE-----\n{Convert.ToBase64String(Encoding.UTF8.GetBytes(certJson))}\n-----END MACHINE FILE-----");
         var keySet = SigningKeySet.FromPublicKeys(signer.PublicKeyB64);
 
         var ex = Assert.Throws<LicenseKeyMismatchException>(() => file.VerifyWithKeySet(
-            LicenseScheme.Ed25519Sign, keySet, licenseKey, "fp-other-machine", ClockAtIssue));
+            keySet, licenseKey, "fp-other-machine", ClockAtIssue));
 
         Assert.IsAssignableFrom<SignatureVerificationException>(ex);
-        Assert.Equal(fingerprint, file.VerifyAndDecrypt(LicenseScheme.Ed25519Sign, keySet, licenseKey, fingerprint, ClockAtIssue).Fingerprint);
+        Assert.Equal(fingerprint, file.VerifyAndDecrypt(keySet, licenseKey, fingerprint, ClockAtIssue).Fingerprint);
     }
 
     // ── Machine files ─────────────────────────────────────────────────────────
@@ -467,7 +451,7 @@ public class SigningKeyRotationTests
         });
 
         var (machine, claims, usedKey) = file.VerifyWithKeySet(
-            LicenseScheme.Ed25519Sign, keySet, "LIC-ROTATE-1", fingerprint, ClockAtIssue);
+            keySet, "LIC-ROTATE-1", fingerprint, ClockAtIssue);
 
         Assert.Equal(machineId, machine.Id);
         Assert.Equal(oldKey.Kid, claims.KeyId);
@@ -475,7 +459,7 @@ public class SigningKeyRotationTests
     }
 
     [Fact]
-    public void MachineFile_UnknownKid_IsDistinguishableFromAForgedSignature()
+    public void MachineFile_SignedByAKeyTheSetLacks_IsASignatureFailure_WithoutReadingTheClaimedKid()
     {
         using var unknown = NewSigner();
         using var trusted = NewSigner();
@@ -484,58 +468,10 @@ public class SigningKeyRotationTests
         var file = MachineFile.Parse(BuildMachinePem(unknown, MachinePayload(Guid.NewGuid(), fingerprint, unknown.Kid)));
         var keySet = SigningKeySet.FromPublicKeys(trusted.PublicKeyB64);
 
-        var ex = Assert.Throws<UnknownSigningKeyException>(() => file.VerifyWithKeySet(
-            LicenseScheme.Ed25519Sign, keySet, "LIC-ROTATE-1", fingerprint, ClockAtIssue));
+        var ex = Assert.Throws<SignatureVerificationException>(() => file.VerifyWithKeySet(
+            keySet, "LIC-ROTATE-1", fingerprint, ClockAtIssue));
 
-        Assert.Equal(unknown.Kid, ex.KeyId);
-        Assert.IsNotType<SignatureVerificationException>(ex);
-    }
-
-    /// <summary>
-    /// A server property, not a client limitation: for an RSA/ECDSA machine file the <c>kid</c>
-    /// names the account's Ed25519 key while the signature was made with a different key entirely.
-    /// Matching by kid there would report a genuine file as forged, so it is refused up front.
-    /// </summary>
-    [Theory]
-    [InlineData(LicenseScheme.Rsa2048Pkcs1Sign)]
-    [InlineData(LicenseScheme.Rsa2048Pkcs1PssSign)]
-    [InlineData(LicenseScheme.EcdsaP256Sign)]
-    public void MachineFile_KeySetPath_RefusesSchemesWhoseKidDoesNotNameTheSigningKey(LicenseScheme scheme)
-    {
-        using var signer = NewSigner();
-        const string fingerprint = "fp-rotate-3";
-        var file = MachineFile.Parse(BuildMachinePem(signer, MachinePayload(Guid.NewGuid(), fingerprint, signer.Kid)));
-
-        var ex = Assert.Throws<SigningKeyNotApplicableException>(() => file.VerifyWithKeySet(
-            scheme, SigningKeySet.FromPublicKeys(signer.PublicKeyB64), "unused", fingerprint, ClockAtIssue));
-
-        Assert.Equal(scheme, ex.Scheme);
-        Assert.IsAssignableFrom<SigningKeySelectionException>(ex);
-    }
-
-    [Fact]
-    public void MachineFile_KeySetPath_StillRefusesJwtRs256()
-    {
-        using var signer = NewSigner();
-        const string fingerprint = "fp-rotate-4";
-        var file = MachineFile.Parse(BuildMachinePem(signer, MachinePayload(Guid.NewGuid(), fingerprint, signer.Kid)));
-
-        Assert.Throws<SchemeNotSupportedException>(() => file.VerifyWithKeySet(
-            LicenseScheme.Rsa2048JwtRs256, SigningKeySet.FromPublicKeys(signer.PublicKeyB64), "unused", fingerprint, ClockAtIssue));
-    }
-
-    /// <summary><see cref="LicenseScheme.None"/> signs with Ed25519, so it goes through unhindered.</summary>
-    [Fact]
-    public void MachineFile_KeySetPath_AcceptsTheNoneScheme()
-    {
-        using var signer = NewSigner();
-        const string fingerprint = "fp-rotate-5";
-        var file = MachineFile.Parse(BuildMachinePem(signer, MachinePayload(Guid.NewGuid(), fingerprint, signer.Kid)));
-
-        var machine = file.VerifyAndDecrypt(
-            LicenseScheme.None, SigningKeySet.FromPublicKeys(signer.PublicKeyB64), "unused", fingerprint, ClockAtIssue);
-
-        Assert.Equal(fingerprint, machine.Fingerprint);
+        AssertNoKeyVerified(ex, "Machine file", held: [trusted.Kid], notMentioned: unknown.Kid);
     }
 
     [Fact]
@@ -547,7 +483,7 @@ public class SigningKeyRotationTests
         var keySet = SigningKeySet.FromPublicKeys(signer.PublicKeyB64);
 
         Assert.Throws<LicenseFileExpiredException>(() => file.VerifyWithKeySet(
-            LicenseScheme.Ed25519Sign, keySet, "unused", fingerprint, 1767228600));
+            keySet, "unused", fingerprint, 1767228600));
     }
 
     [Fact]
@@ -557,59 +493,10 @@ public class SigningKeyRotationTests
         var file = MachineFile.Parse(BuildMachinePem(signer, MachinePayload(Guid.NewGuid(), "fp", signer.Kid)));
 
         Assert.Throws<ArgumentNullException>(() => file.VerifyWithKeySet(
-            LicenseScheme.Ed25519Sign, null!, "unused", "fp", ClockAtIssue));
+            null!, "unused", "fp", ClockAtIssue));
     }
 
     // ── Server-issued fixtures ────────────────────────────────────────────────
-
-    /// <summary>
-    /// The Ed25519 fixtures the SERVER issued verify through the key-set path, keyed by the kid the
-    /// server itself wrote into them. This is the one case where the whole chain — server-written
-    /// kid, locally computed key id, key selection, signature verify — is exercised against bytes
-    /// this SDK did not produce.
-    /// </summary>
-    /// <remarks>
-    /// ⚠ SCOPED TO Ed25519 DELIBERATELY — do not widen this to every fixture. The fixture manifest
-    /// DISAGREES WITH THE SERVER on non-Ed25519 schemes: its generator called
-    /// <c>encode_machine_file</c> directly and derived each <c>kid</c> from that file's own signing
-    /// key, so the manifest carries four distinct kids (one per scheme). Production cannot produce
-    /// that — <c>check_out_machine.rs:127-129</c> derives the <c>kid</c> from
-    /// <c>account.ed25519_public_key</c> unconditionally, so one account emits ONE kid across every
-    /// scheme. The fixtures pin the HASH RULE correctly and are used for exactly that in
-    /// <c>SigningKeyIdTests</c>; asserting from them that a non-Ed25519 file's kid names its own
-    /// signing key would bake a fixture-generator artifact into a test as if it were server
-    /// behaviour.
-    /// </remarks>
-    [Fact]
-    public void ServerIssuedEd25519Fixture_VerifiesThroughTheKeySetPath()
-    {
-        var manifest = LoadMachineFileManifest();
-        var cases = manifest.Where(kv => kv.Value["scheme"]!.GetValue<string>() == "Ed25519Sign" &&
-                                         !kv.Value["expired"]!.GetValue<bool>()).ToList();
-        Assert.NotEmpty(cases);
-
-        foreach (var (name, fixture) in cases)
-        {
-            var publicKeyB64 = fixture["public_key_b64"]!.GetValue<string>();
-            var file = MachineFile.Parse(ReadFixture(fixture["file"]!.GetValue<string>()));
-
-            // Built the way a caller pins a key: from the published key string alone.
-            var keySet = SigningKeySet.FromPublicKeys(publicKeyB64);
-
-            var verified = file.VerifyWithKeySet(
-                LicenseScheme.Ed25519Sign,
-                keySet,
-                fixture["license_key"]?.GetValue<string>() ?? string.Empty,
-                fixture["fingerprint"]!.GetValue<string>(),
-                new MachineVerifyOptions { TimeProvider = new FixedTime(FixtureIssuedAt) });
-            var (machine, claims, key) = (verified.Machine, verified.Claims, verified.Key!);
-
-            Assert.Equal(fixture["kid"]!.GetValue<string>(), claims.KeyId);
-            Assert.Equal(claims.KeyId, key.KeyId);
-            Assert.Equal(fixture["fingerprint"]!.GetValue<string>(), machine.Fingerprint);
-            Assert.True(key.KeyIdIsSelfConsistent, $"{name}: server-issued kid disagreed with the locally computed one.");
-        }
-    }
 
     // ── Local-clock overloads and remaining edges ─────────────────────────────
 
@@ -625,7 +512,7 @@ public class SigningKeyRotationTests
 
         const string fingerprint = "fp-local-clock";
         var machineFile = MachineFile.Parse(BuildMachinePem(signer, MachinePayload(Guid.NewGuid(), fingerprint, signer.Kid)));
-        Assert.Equal(fingerprint, machineFile.VerifyAndDecrypt(LicenseScheme.Ed25519Sign, keySet, "unused", fingerprint).Fingerprint);
+        Assert.Equal(fingerprint, machineFile.VerifyAndDecrypt(keySet, "unused", fingerprint).Fingerprint);
     }
 
     /// <summary>
@@ -636,7 +523,7 @@ public class SigningKeyRotationTests
     public void LicenseFile_AnUnrecognisedEncodingPrefix_IsRefusedAtParse_BeforeTheKeySetIsConsulted()
     {
         using var signer = NewSigner();
-        var pem = BuildLicensePem(signer, LicensePayload(Guid.NewGuid(), signer.Kid), alg: "rot13+ed25519+v2");
+        var pem = BuildLicensePem(signer, LicensePayload(Guid.NewGuid(), signer.Kid), alg: "rot13+ml-dsa-87");
 
         Assert.Throws<UnsupportedAlgorithmException>(() => LicenseFile.Parse(pem));
     }
@@ -655,40 +542,34 @@ public class SigningKeyRotationTests
         var file = MachineFile.Parse(BuildMachinePem(forger, MachinePayload(Guid.NewGuid(), fingerprint, trusted.Kid)));
 
         var ex = Assert.Throws<SignatureVerificationException>(() => file.VerifyWithKeySet(
-            LicenseScheme.Ed25519Sign, SigningKeySet.FromPublicKeys(trusted.PublicKeyB64), "unused", fingerprint, ClockAtIssue));
+            SigningKeySet.FromPublicKeys(trusted.PublicKeyB64), "unused", fingerprint, ClockAtIssue));
 
-        Assert.Contains("forged or corrupted", ex.Message, StringComparison.Ordinal);
-        Assert.IsNotAssignableFrom<SigningKeySelectionException>(ex);
+        AssertNoKeyVerified(ex, "Machine file", held: [trusted.Kid], notMentioned: forger.Kid);
     }
 
-    /// <summary>The failure carries what the set DID hold, so a log line can show both sides.</summary>
+    /// <summary>The failure names what the set DID hold; an empty set says so rather than printing an empty list.</summary>
     [Fact]
-    public void UnknownSigningKey_CarriesTheAvailableKeyIds()
+    public void NoKeyVerified_NamesTheHeldKeyIds_OrSaysTheSetWasEmpty()
     {
         using var signer = NewSigner();
         using var trusted = NewSigner();
 
         var file = LicenseFile.Parse(BuildLicensePem(signer, LicensePayload(Guid.NewGuid(), signer.Kid)));
-        var ex = Assert.Throws<UnknownSigningKeyException>(() => file.VerifyWithKeySet(
+        var ex = Assert.Throws<SignatureVerificationException>(() => file.VerifyWithKeySet(
             SigningKeySet.FromPublicKeys(trusted.PublicKeyB64), "unused", ClockAtIssue));
+        AssertNoKeyVerified(ex, "License file", held: [trusted.Kid], notMentioned: signer.Kid);
 
-        Assert.Equal(new[] { trusted.Kid }, ex.AvailableKeyIds);
-        Assert.Contains(trusted.Kid, ex.Message, StringComparison.Ordinal);
-
-        // An empty set says so rather than printing an empty list.
-        var emptyEx = Assert.Throws<UnknownSigningKeyException>(() => file.VerifyWithKeySet(
+        var emptyEx = Assert.Throws<SignatureVerificationException>(() => file.VerifyWithKeySet(
             SigningKeySet.Empty, "unused", ClockAtIssue));
-        Assert.Empty(emptyEx.AvailableKeyIds);
-        Assert.Contains("no usable key", emptyEx.Message, StringComparison.OrdinalIgnoreCase);
+        AssertNoKeyVerified(emptyEx, "License file", held: [], notMentioned: signer.Kid);
     }
 
-    // ── Additive-only contract ────────────────────────────────────────────────
+    // ── Entry-point contract ──────────────────────────────────────────────────
 
     /// <summary>
-    /// This change is additive: every pre-existing verification entry point must still exist with
-    /// exactly its old signature. The key-set overloads are new surface beside them, never a
-    /// replacement — this ships as a PATCH, so a removed or altered signature would be a silent
-    /// breaking change for consumers on <c>^2.0</c>.
+    /// The single-key entry points keep their shape (a <c>ReadOnlySpan&lt;byte&gt;</c> public key,
+    /// now an ML-DSA-87 SPKI) beside the key-set overloads. The machine-file ones lost only their
+    /// <c>LicenseScheme</c> parameter: there is one signature algorithm, so nothing to dispatch on.
     /// </summary>
     [Fact]
     public void TheSingleKeyEntryPoints_AreUnchanged()
@@ -703,13 +584,13 @@ public class SigningKeyRotationTests
             nameof(LicenseFile.VerifyWithClaims), new[] { typeof(ReadOnlySpan<byte>), typeof(string), typeof(long) }));
 
         Assert.NotNull(typeof(MachineFile).GetMethod(
-            nameof(MachineFile.Verify), new[] { typeof(LicenseScheme), typeof(ReadOnlySpan<byte>) }));
+            nameof(MachineFile.Verify), new[] { typeof(ReadOnlySpan<byte>) }));
         Assert.NotNull(typeof(MachineFile).GetMethod(
-            nameof(MachineFile.VerifyAndDecrypt), new[] { typeof(LicenseScheme), typeof(ReadOnlySpan<byte>), typeof(string), typeof(string) }));
+            nameof(MachineFile.VerifyAndDecrypt), new[] { typeof(ReadOnlySpan<byte>), typeof(string), typeof(string) }));
         Assert.NotNull(typeof(MachineFile).GetMethod(
-            nameof(MachineFile.VerifyAndDecrypt), new[] { typeof(LicenseScheme), typeof(ReadOnlySpan<byte>), typeof(string), typeof(string), typeof(long) }));
+            nameof(MachineFile.VerifyAndDecrypt), new[] { typeof(ReadOnlySpan<byte>), typeof(string), typeof(string), typeof(long) }));
         Assert.NotNull(typeof(MachineFile).GetMethod(
-            nameof(MachineFile.VerifyWithClaims), new[] { typeof(LicenseScheme), typeof(ReadOnlySpan<byte>), typeof(string), typeof(string), typeof(long) }));
+            nameof(MachineFile.VerifyWithClaims), new[] { typeof(ReadOnlySpan<byte>), typeof(string), typeof(string), typeof(long) }));
     }
 
     /// <summary>
@@ -730,47 +611,11 @@ public class SigningKeyRotationTests
         Assert.Equal("LIC-ROTATE-1", file.VerifyAndDecrypt(signer.PublicKey, "LIC-ROTATE-1", ClockAtIssue).Key);
         Assert.Throws<SignatureVerificationException>(() => file.VerifyAndDecrypt(other.PublicKey, "LIC-ROTATE-1", ClockAtIssue));
 
-        // A pre-v2 file is refused before anything else — at Parse now, so no verifier and no key
-        // is ever involved. A v1 alg with a perfectly good signature is UnsupportedAlgorithm, not
-        // a signature failure, on every entry point.
-        var v1 = BuildLicensePem(signer, LicensePayload(Guid.NewGuid(), signer.Kid), alg: "base64+ed25519");
-        Assert.Throws<UnsupportedAlgorithmException>(() => LicenseFile.Parse(v1));
-    }
-
-    /// <summary>
-    /// The non-Ed25519 server-issued fixtures are refused by the key-set path, by scheme, before
-    /// any kid is looked at.
-    /// </summary>
-    /// <remarks>
-    /// This is the behaviour that keeps the manifest's per-scheme kids from ever being trusted as
-    /// a key selector. In production those files carry the account's Ed25519 kid, which names a
-    /// real published key that cannot verify an RSA/ECDSA signature — a naive kid lookup would
-    /// report an authentic file as forged, reintroducing the very defect this change closes.
-    /// </remarks>
-    [Fact]
-    public void ServerIssuedNonEd25519Fixtures_AreRefusedByTheKeySetPath()
-    {
-        var manifest = LoadMachineFileManifest();
-        var cases = manifest.Where(kv => kv.Value["scheme"]!.GetValue<string>() != "Ed25519Sign").ToList();
-        Assert.NotEmpty(cases);
-
-        foreach (var (name, fixture) in cases)
-        {
-            var file = MachineFile.Parse(ReadFixture(fixture["file"]!.GetValue<string>()));
-            var scheme = Enum.Parse<LicenseScheme>(fixture["scheme"]!.GetValue<string>());
-            var keySet = SigningKeySet.FromPublicKeys("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=");
-
-            var ex = Assert.Throws<SigningKeyNotApplicableException>(() => file.VerifyWithKeySet(
-                scheme, keySet, fixture["license_key"]?.GetValue<string>() ?? string.Empty,
-                fixture["fingerprint"]!.GetValue<string>(), ClockAtIssue));
-
-            Assert.Equal(scheme, ex.Scheme);
-
-            // ...and they still verify perfectly well through the scheme-taking path, which is
-            // where they belong. Nothing is lost by refusing them above.
-            var publicKey = Convert.FromBase64String(fixture["public_key_b64"]!.GetValue<string>());
-            Assert.True(file.Verify(scheme, publicKey), $"{name}: should still verify with its own scheme key.");
-        }
+        // An old-algorithm file is refused before anything else — at Parse, so no verifier and no key
+        // is ever involved. An Ed25519 alg with a perfectly good signature is UnsupportedAlgorithm,
+        // not a signature failure, on every entry point.
+        var old = BuildLicensePem(signer, LicensePayload(Guid.NewGuid(), signer.Kid), alg: "base64+ed25519+v2");
+        Assert.Throws<UnsupportedAlgorithmException>(() => LicenseFile.Parse(old));
     }
 
     private static SigningKeyResource SigningKeyResourceFor(string kid, string publicKey, string status) =>
@@ -779,25 +624,8 @@ public class SigningKeyRotationTests
               {
                 "type": "signing-keys",
                 "id": "{{kid}}",
-                "attributes": { "algorithm": "ed25519", "publicKey": "{{publicKey}}", "status": "{{status}}", "created": "2026-01-01T00:00:00Z" }
+                "attributes": { "algorithm": "ml_dsa_87", "publicKey": "{{publicKey}}", "status": "{{status}}", "created": "2026-01-01T00:00:00Z" }
               }
               """,
             TamgaJsonOptions.Default)!;
-
-    private static string ReadFixture(string fileName)
-    {
-        using var stream = typeof(SigningKeyRotationTests).GetTypeInfo().Assembly
-            .GetManifestResourceStream($"MachineFileFixtures/{fileName}")
-            ?? throw new InvalidOperationException($"Embedded fixture '{fileName}' is missing.");
-        using var reader = new StreamReader(stream);
-        return reader.ReadToEnd();
-    }
-
-    private static IReadOnlyDictionary<string, JsonObject> LoadMachineFileManifest()
-    {
-        using var stream = typeof(SigningKeyRotationTests).GetTypeInfo().Assembly
-            .GetManifestResourceStream("MachineFileFixtures/manifest.json")
-            ?? throw new InvalidOperationException("Embedded machine-file manifest is missing.");
-        return JsonNode.Parse(stream)!.AsObject().ToDictionary(kv => kv.Key, kv => kv.Value!.AsObject(), StringComparer.Ordinal);
-    }
 }

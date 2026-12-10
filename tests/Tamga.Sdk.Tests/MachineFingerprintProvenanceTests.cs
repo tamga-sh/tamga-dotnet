@@ -377,7 +377,7 @@ public class MachineFingerprintProvenanceTests
 
     private static Machine VerifiedMachine(OfflineFileBuilder b, JsonObject payload, bool encrypted) =>
         MachineFile.Parse(b.MachinePem(payload, encrypted)).VerifyWithKeySet(
-            LicenseScheme.Ed25519Sign, b.KeySet, OfflineFileBuilder.LicenseKey, OfflineFileBuilder.Fingerprint,
+            b.KeySet, OfflineFileBuilder.LicenseKey, OfflineFileBuilder.Fingerprint,
             new MachineVerifyOptions { TimeProvider = new FixedClock(OfflineFileBuilder.Iat + 100) }).Machine;
 
     [Theory]

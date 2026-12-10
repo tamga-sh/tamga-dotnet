@@ -1,7 +1,7 @@
 // OfflineLicense — check out a .lic file, verify + decrypt it entirely client-side, and print
 // the embedded license.
 //
-// Run: dotnet run --project samples/OfflineLicense -- <account-id> <base-url> <license-key> <license-id> <account-ed25519-public-key-base64> [--encrypt]
+// Run: dotnet run --project samples/OfflineLicense -- <account-id> <base-url> <license-key> <license-id> <account-ml-dsa-87-public-key-spki-base64> [--encrypt]
 using Tamga.Sdk;
 
 if (args.Length < 4)
@@ -33,10 +33,12 @@ using var client = new TamgaClient(new TamgaClientOptions
 try
 {
     // The ttl/expiry returned alongside the certificate are unsigned envelope metadata. The
-    // expiry that binds is the `exp` claim inside the signed v2 payload, which VerifyAndDecrypt
+    // expiry that binds is the `exp` claim inside the signed payload, which VerifyAndDecrypt
     // below enforces for you (60s clock-skew tolerance) by throwing LicenseFileExpiredException.
     var licenseFile = await client.CheckOutLicenseAsync(licenseId, encrypt: encrypt, ttl: 3600);
 
+    // The account's ML-DSA-87 public key (mlDsa87PublicKey, or `publicKey` from GET …/signing-keys):
+    // base64 of the 2614-byte SubjectPublicKeyInfo DER, embedded in your application.
     var publicKey = Convert.FromBase64String(publicKeyBase64);
 
     // VerifyAndDecrypt fails closed (throws SignatureVerificationException) on any tampering or
