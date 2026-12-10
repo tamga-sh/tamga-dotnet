@@ -4,18 +4,33 @@ namespace Tamga.Sdk;
 
 /// <summary>
 /// The strict-JSON gate for envelopes, offline files and proofs: one well-formed JSON value, no
-/// duplicated object key at any depth, and no <c>NaN</c>/<c>Infinity</c> literal.
+/// duplicated object key at any depth (compared case-insensitively), no <c>NaN</c>/<c>Infinity</c>
+/// literal, and no string that cannot be read as text (invalid UTF-8 or a lone surrogate escape).
 /// </summary>
 /// <remarks>
 /// System.Text.Json accepts duplicated keys, and different readers resolve them differently
 /// (<see cref="JsonElement.TryGetProperty(string, out JsonElement)"/> finds the first, a deserializer
-/// keeps the last), so one document could be read two ways by two checks. Callers turn the
-/// <see cref="JsonException"/> into their own typed error.
+/// keeps the last), so one document could be read two ways by two checks. Keys are compared
+/// <see cref="StringComparer.OrdinalIgnoreCase"/> because the SDK binds properties case-insensitively:
+/// <c>"valid"</c> and <c>"Valid"</c> would otherwise both reach the same member. Callers turn the
+/// <see cref="JsonException"/> (the only exception this throws) into their own typed error.
 /// </remarks>
 internal static class StrictJson
 {
     /// <summary>Throws <see cref="JsonException"/> unless <paramref name="json"/> passes the gate.</summary>
     public static void Validate(ReadOnlySpan<byte> json)
+    {
+        try
+        {
+            Walk(json);
+        }
+        catch (InvalidOperationException ex)
+        {
+            throw new JsonException($"a string is not valid text ({ex.Message})", ex);
+        }
+    }
+
+    private static void Walk(ReadOnlySpan<byte> json)
     {
         var reader = new Utf8JsonReader(json, new JsonReaderOptions
         {
@@ -29,7 +44,7 @@ internal static class StrictJson
             switch (reader.TokenType)
             {
                 case JsonTokenType.StartObject:
-                    scopes.Push(new HashSet<string>(StringComparer.Ordinal));
+                    scopes.Push(new HashSet<string>(StringComparer.OrdinalIgnoreCase));
                     break;
                 case JsonTokenType.StartArray:
                     scopes.Push(null);
@@ -45,6 +60,9 @@ internal static class StrictJson
                         throw new JsonException($"duplicate key '{name}'");
                     }
 
+                    break;
+                case JsonTokenType.String:
+                    _ = reader.GetString();
                     break;
             }
         }

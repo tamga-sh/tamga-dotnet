@@ -103,7 +103,7 @@ public static class ProofV3Verifier
     /// <param name="clock">The clock; defaults to the system clock. Inject a trusted one.</param>
     /// <exception cref="UnsupportedAlgorithmException">The proof does not start with <c>v3.</c> — including every <c>v1x0.</c> and <c>v2.</c> proof.</exception>
     /// <exception cref="OfflineFileFormatException">The proof or its payload is malformed.</exception>
-    /// <exception cref="SignatureVerificationException">No key in the set verifies the signature.</exception>
+    /// <exception cref="SignatureVerificationException">The signature segment is malformed or no key in the set verifies it.</exception>
     /// <exception cref="LicenseSuspendedException">The signed license state is suspended.</exception>
     /// <exception cref="ProofNotYetValidException"><c>iat</c> is more than 60 s in the future.</exception>
     /// <exception cref="ProofTooOldException">The proof is older than <paramref name="maxAge"/>.</exception>
@@ -137,10 +137,12 @@ public static class ProofV3Verifier
             throw new OfflineFileFormatException("Offline proof is not 'v3.<payload>.<signature>'.");
         }
 
+        // A malformed signature segment gets the same verdict as a signature no key verifies, so the
+        // error never depends on which of the two a forger produced.
         var signature = DecodeBase64Url(segments[2]);
         if (signature is null || signature.Length != MlDsa87.SignatureLength)
         {
-            throw new SignatureVerificationException($"Offline proof signature is not a {MlDsa87.SignatureLength}-byte base64url value.");
+            throw keySet.NoKeyVerified("Offline proof");
         }
 
         var signedBytes = Encoding.ASCII.GetBytes(segments[1]);
@@ -156,7 +158,7 @@ public static class ProofV3Verifier
             StrictJson.Validate(payloadBytes);
             document = JsonDocument.Parse(payloadBytes);
         }
-        catch (JsonException ex)
+        catch (Exception ex) when (StrictJson.IsInputFailure(ex))
         {
             throw new OfflineFileFormatException($"Offline proof payload is not strict JSON: {ex.Message}");
         }

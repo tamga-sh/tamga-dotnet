@@ -1,18 +1,26 @@
 // OfflineProof — generate an air-gapped offline proof with a custom dataset, then verify it
 // entirely client-side (no network round-trip needed for the verify step).
 //
-// Run: dotnet run --project samples/OfflineProof -- <account-id> <base-url> <license-key> <machine-id> <fingerprint> <account-ml-dsa-87-public-key-spki-base64>
+// Run: dotnet run --project samples/OfflineProof -- <account-id> <base-url> <license-key> <machine-id> <fingerprint> <account-ml-dsa-87-public-key-spki-base64> <license-id> <product-id>
 using System.Text.Json.Nodes;
 using Tamga.Sdk;
 using Tamga.Sdk.Checkout;
 
-if (args.Length < 6)
+if (args.Length < 8)
 {
-    Console.Error.WriteLine("Usage: OfflineProof <account-id> <base-url> <license-key> <machine-id> <fingerprint> <ml-dsa-87-public-key-spki-base64>");
+    Console.Error.WriteLine("Usage: OfflineProof <account-id> <base-url> <license-key> <machine-id> <fingerprint> <ml-dsa-87-public-key-spki-base64> <license-id> <product-id>");
     return 1;
 }
 
 var (accountId, baseUrl, licenseKey, machineIdArg, fingerprint, publicKeyBase64) = (args[0], args[1], args[2], args[3], args[4], args[5]);
+
+// Pin the licence and product the application expects, so a genuine proof for another licence or
+// another product of the same account is refused rather than accepted.
+if (!Guid.TryParse(args[6], out var licenseId) || !Guid.TryParse(args[7], out var productId))
+{
+    Console.Error.WriteLine("license-id and product-id must be UUIDs.");
+    return 1;
+}
 
 if (!Guid.TryParse(machineIdArg, out var machineId))
 {
@@ -50,7 +58,7 @@ try
     var keys = SigningKeySet.FromPublicKeys(publicKeyBase64);
 
     // Verification checks the ML-DSA-87 signature first, then the expectations below (account,
-    // machine, fingerprint, dataset) and the proof's age. Any failure throws.
+    // machine, fingerprint, licence, product, dataset) and the proof's age. Any failure throws.
     var verified = proof.Verify(
         keys,
         new ProofV3Expectations
@@ -58,6 +66,8 @@ try
             AccountId = accountGuid,
             MachineId = machineId,
             Fingerprint = fingerprint,
+            LicenseId = licenseId,
+            ProductId = productId,
             Dataset = dataset,
         },
         ProofMaxAge.Of(TimeSpan.FromDays(1)));

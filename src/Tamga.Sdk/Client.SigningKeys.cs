@@ -89,9 +89,10 @@ public sealed partial class TamgaClient
         SigningKeyListDocument? document;
         try
         {
+            StrictJson.Validate(System.Text.Encoding.UTF8.GetBytes(body));
             document = JsonSerializer.Deserialize<SigningKeyListDocument>(body, TamgaJsonOptions.Default);
         }
-        catch (JsonException ex)
+        catch (Exception ex) when (StrictJson.IsInputFailure(ex))
         {
             throw new OfflineFileFormatException($"Signing-key response JSON is malformed: {ex.Message}");
         }

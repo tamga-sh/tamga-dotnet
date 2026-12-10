@@ -176,7 +176,7 @@ internal static partial class ResponseSignatureVerifier
         {
             StrictJson.Validate(body);
         }
-        catch (JsonException ex)
+        catch (Exception ex) when (StrictJson.IsInputFailure(ex))
         {
             throw new ResponseSignatureInvalidException($"the signed body is not strict JSON ({ex.Message})");
         }
@@ -204,7 +204,7 @@ internal static partial class ResponseSignatureVerifier
         {
             document = JsonDocument.Parse(wireBody);
         }
-        catch (JsonException)
+        catch (Exception ex) when (StrictJson.IsInputFailure(ex))
         {
             return null;
         }
@@ -234,7 +234,14 @@ internal static partial class ResponseSignatureVerifier
                     throw new ResponseSignatureInvalidException($"envelope member '{property.Name}' is not a string");
                 }
 
-                values[property.Name] = property.Value.GetString()!;
+                try
+                {
+                    values[property.Name] = property.Value.GetString()!;
+                }
+                catch (Exception ex) when (StrictJson.IsInputFailure(ex))
+                {
+                    throw new ResponseSignatureInvalidException($"envelope member '{property.Name}' is not valid UTF-8 text");
+                }
             }
 
             var bodyBase64 = values["body"];
@@ -318,7 +325,7 @@ internal static partial class ResponseSignatureVerifier
 
             return TryReadTs(root, out unixSeconds);
         }
-        catch (JsonException)
+        catch (Exception ex) when (StrictJson.IsInputFailure(ex))
         {
             // Unreadable body: the caller reports it as a failed signature.
         }
