@@ -2,26 +2,25 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using NSec.Cryptography;
 using Tamga.Sdk.Checkout;
 using Tamga.Sdk.Crypto;
 using Tamga.Sdk.Models;
+using Tamga.Sdk.Tests.Support;
 using Xunit;
 
 namespace Tamga.Sdk.Tests.Checkout;
 
 /// <summary>
 /// Locally-constructed round-trip coverage for <see cref="MachineFile"/>'s edge cases — TTL
-/// validation, PEM-envelope hardening, scheme refusal, and the parts of the pipeline that need a
+/// validation, PEM-envelope hardening, alg refusal, and the parts of the pipeline that need a
 /// deliberately broken input.
 /// </summary>
 /// <remarks>
 /// These files are built here, so they prove only that this SDK is self-consistent. The authority
-/// on the wire format is <see cref="MachineFileFixtureTests"/>, which runs against files the
-/// SERVER produced. Anything asserted here about the format has to agree with those fixtures — if
-/// the two ever disagree, the fixtures are right. Keep the shapes below (the mandatory
-/// <c>+v2</c> alg suffix, the signed <c>meta</c> claims, the dot-separated encrypted <c>enc</c>)
-/// in sync with them.
+/// on the wire format is the shared vectors (<c>MlDsaVectorTests</c>), produced by the SERVER.
+/// Anything asserted here about the format has to agree with those vectors — if the two ever
+/// disagree, the vectors are right. Keep the shapes below (the exact ML-DSA-87 alg strings, the
+/// signed <c>meta</c> claims, the dot-separated encrypted <c>enc</c>) in sync with them.
 /// </remarks>
 public class MachineFileTests
 {
@@ -45,8 +44,8 @@ public class MachineFileTests
                 ["name"] = "test-machine",
             },
         },
-        // Format v2: the claims live INSIDE the signed bytes. A payload without them is a pre-v2
-        // file and must be refused, so every fixture built here carries them.
+        // The claims live INSIDE the signed bytes. A payload without them must be refused, so every
+        // fixture built here carries them.
         ["meta"] = new JsonObject
         {
             ["iat"] = IssuedAt,
@@ -89,7 +88,7 @@ public class MachineFileTests
     /// </summary>
     private static (MachineFile File, byte[] PublicKey) SignedFileWithEnc(string enc, string alg)
     {
-        var (publicKeyBytes, sign, _) = MakeSigner(LicenseScheme.Ed25519Sign);
+        var (publicKeyBytes, sign, _) = MakeSigner();
         var signature = sign(Encoding.UTF8.GetBytes(enc));
         return (MachineFile.Parse(BuildPem(enc, signature, alg)), publicKeyBytes);
     }
@@ -97,7 +96,7 @@ public class MachineFileTests
     private static MachineFile ParseSignedPlain(string encPlaintextOrRaw, bool alreadyBase64, out byte[] publicKey)
     {
         var enc = alreadyBase64 ? encPlaintextOrRaw : Convert.ToBase64String(Encoding.UTF8.GetBytes(encPlaintextOrRaw));
-        var (file, key) = SignedFileWithEnc(enc, "base64+ed25519+v2");
+        var (file, key) = SignedFileWithEnc(enc, "base64+ml-dsa-87");
         publicKey = key;
         return file;
     }
@@ -110,7 +109,7 @@ public class MachineFileTests
     {
         var file = ParseSignedPlain(payloadJson, alreadyBase64: false, out var publicKey);
 
-        var ex = Record.Exception(() => file.VerifyAndDecrypt(LicenseScheme.Ed25519Sign, publicKey, "k", "fp", IssuedAt));
+        var ex = Record.Exception(() => file.VerifyAndDecrypt(publicKey, "k", "fp", IssuedAt));
 
         Assert.IsType<OfflineFileFormatException>(ex);
     }
@@ -121,7 +120,7 @@ public class MachineFileTests
         var file = ParseSignedPlain("this is not json at all {", alreadyBase64: false, out var publicKey);
 
         var ex = Assert.Throws<OfflineFileFormatException>(() =>
-            file.VerifyAndDecrypt(LicenseScheme.Ed25519Sign, publicKey, "k", "fp", IssuedAt));
+            file.VerifyAndDecrypt(publicKey, "k", "fp", IssuedAt));
         Assert.Contains("payload JSON is malformed", ex.Message);
     }
 
@@ -136,17 +135,16 @@ public class MachineFileTests
         var file = ParseSignedPlain("null", alreadyBase64: false, out var publicKey);
 
         var ex = Assert.Throws<OfflineFileFormatException>(() =>
-            file.VerifyAndDecrypt(LicenseScheme.Ed25519Sign, publicKey, "k", "fp", IssuedAt));
+            file.VerifyAndDecrypt(publicKey, "k", "fp", IssuedAt));
         Assert.Contains("payload was empty", ex.Message);
     }
 
     /// <summary>
-    /// The second line behind the <c>+v2</c> alg gate. A file whose alg claims v2 but whose signed
-    /// payload carries no <c>meta</c> would otherwise reach the expiry check with nothing to check
-    /// — i.e. it would never expire, which is the exact defect format v2 exists to close.
+    /// The second line behind the alg gate. A file whose signed payload carries no <c>meta</c>
+    /// would otherwise reach the expiry check with nothing to check — i.e. it would never expire.
     /// </summary>
     [Fact]
-    public void VerifyAndDecrypt_RejectsAV2FileWhosePayloadHasNoSignedClaims()
+    public void VerifyAndDecrypt_RejectsAFileWhosePayloadHasNoSignedClaims()
     {
         var payload = new JsonObject
         {
@@ -155,9 +153,8 @@ public class MachineFileTests
         var file = ParseSignedPlain(payload, alreadyBase64: false, out var publicKey);
 
         var ex = Assert.Throws<OfflineFileFormatException>(() =>
-            file.VerifyAndDecrypt(LicenseScheme.Ed25519Sign, publicKey, "k", "fp", IssuedAt));
+            file.VerifyAndDecrypt(publicKey, "k", "fp", IssuedAt));
         Assert.Contains("missing the signed 'meta' claims", ex.Message);
-        Assert.Contains("pre-v2", ex.Message);
     }
 
     [Fact]
@@ -166,13 +163,13 @@ public class MachineFileTests
         var file = ParseSignedPlain("!!! definitely not base64 !!!", alreadyBase64: true, out var publicKey);
 
         var ex = Assert.Throws<OfflineFileFormatException>(() =>
-            file.VerifyAndDecrypt(LicenseScheme.Ed25519Sign, publicKey, "k", "fp", IssuedAt));
+            file.VerifyAndDecrypt(publicKey, "k", "fp", IssuedAt));
         Assert.Contains("'enc' is not valid base64", ex.Message);
     }
 
     // ── The dot-separated encrypted `enc` ────────────────────────────────────
 
-    private const string EncryptedAlg = "aes-256-gcm+ed25519+v2";
+    private const string EncryptedAlg = "aes-256-gcm+ml-dsa-87";
 
     [Fact]
     public void VerifyAndDecrypt_RejectsAnEncryptedEncWithNoSeparator()
@@ -180,7 +177,7 @@ public class MachineFileTests
         var (file, publicKey) = SignedFileWithEnc(Convert.ToBase64String(new byte[32]), EncryptedAlg);
 
         var ex = Assert.Throws<OfflineFileFormatException>(() =>
-            file.VerifyAndDecrypt(LicenseScheme.Ed25519Sign, publicKey, "k", "fp", IssuedAt));
+            file.VerifyAndDecrypt(publicKey, "k", "fp", IssuedAt));
         Assert.Contains("missing its '.' separator", ex.Message);
     }
 
@@ -196,7 +193,7 @@ public class MachineFileTests
         var (file, publicKey) = SignedFileWithEnc($"{half}.{half}.{half}", EncryptedAlg);
 
         var ex = Assert.Throws<OfflineFileFormatException>(() =>
-            file.VerifyAndDecrypt(LicenseScheme.Ed25519Sign, publicKey, "k", "fp", IssuedAt));
+            file.VerifyAndDecrypt(publicKey, "k", "fp", IssuedAt));
         Assert.Contains("more than one '.' separator", ex.Message);
     }
 
@@ -208,7 +205,7 @@ public class MachineFileTests
         var (file, publicKey) = SignedFileWithEnc($"{badHalf}.{good}", EncryptedAlg);
 
         var ex = Assert.Throws<OfflineFileFormatException>(() =>
-            file.VerifyAndDecrypt(LicenseScheme.Ed25519Sign, publicKey, "k", "fp", IssuedAt));
+            file.VerifyAndDecrypt(publicKey, "k", "fp", IssuedAt));
         Assert.Contains($"{which} is not valid base64", ex.Message);
     }
 
@@ -220,7 +217,7 @@ public class MachineFileTests
         var (file, publicKey) = SignedFileWithEnc($"{shortNonce}.{ciphertext}", EncryptedAlg);
 
         var ex = Assert.Throws<OfflineFileFormatException>(() =>
-            file.VerifyAndDecrypt(LicenseScheme.Ed25519Sign, publicKey, "k", "fp", IssuedAt));
+            file.VerifyAndDecrypt(publicKey, "k", "fp", IssuedAt));
         Assert.Contains("nonce is 8 bytes", ex.Message);
     }
 
@@ -237,107 +234,146 @@ public class MachineFileTests
         var (file, publicKey) = SignedFileWithEnc($"{nonce}.{tooShort}", EncryptedAlg);
 
         var ex = Assert.Throws<OfflineFileFormatException>(() =>
-            file.VerifyAndDecrypt(LicenseScheme.Ed25519Sign, publicKey, "k", "fp", IssuedAt));
+            file.VerifyAndDecrypt(publicKey, "k", "fp", IssuedAt));
         Assert.Contains("expected at least the 16-byte GCM tag", ex.Message);
     }
 
-    // ── Verifier dispatch with an unusable public key ────────────────────────
+    // ── Verifier with an unusable public key ─────────────────────────────────
     //
-    // TryImportPublicKey returns null for bytes that are not a key in any accepted encoding, and
-    // both verifier wrappers must then fail CLOSED. Short-circuiting to `false` is the whole point:
-    // a null-dereference or a thrown import error would be an unverified file taking a different
-    // code path from a forged one.
+    // Bytes that are not an ML-DSA-87 SPKI are refused before the library sees them, and the
+    // verifier must then fail CLOSED. Short-circuiting to `false` is the whole point: a null-dereference or a
+    // thrown import error would be an unverified file taking a different code path from a forged
+    // one.
 
-    [Theory]
-    [InlineData(LicenseScheme.Rsa2048Pkcs1Sign)]
-    [InlineData(LicenseScheme.Rsa2048Pkcs1PssSign)]
-    [InlineData(LicenseScheme.EcdsaP256Sign)]
-    public void Verify_FailsClosed_WhenThePublicKeyCannotBeImported(LicenseScheme scheme)
+    private static MachineFile SignedPlainFile(out byte[] publicKey)
     {
         var payloadJson = BuildPayloadJson(Guid.NewGuid(), "fp-abc");
         var enc = Convert.ToBase64String(Encoding.UTF8.GetBytes(payloadJson));
-        var (_, sign, alg) = MakeSigner(scheme);
-        var signature = sign(Encoding.UTF8.GetBytes(enc));
-        var file = MachineFile.Parse(BuildPem(enc, signature, alg));
+        var (key, sign, alg) = MakeSigner();
+        publicKey = key;
+        return MachineFile.Parse(BuildPem(enc, sign(Encoding.UTF8.GetBytes(enc)), alg));
+    }
 
-        var garbage = new byte[64];
+    [Fact]
+    public void Verify_FailsClosed_WhenThePublicKeyCannotBeImported()
+    {
+        var file = SignedPlainFile(out _);
+        var garbage = new byte[MlDsa87.SpkiLength];
         RandomNumberGenerator.Fill(garbage);
 
-        Assert.False(file.Verify(scheme, garbage));
-        Assert.Throws<SignatureVerificationException>(() =>
-            file.VerifyAndDecrypt(scheme, garbage, "k", "fp", IssuedAt));
+        Assert.False(file.Verify(garbage));
+        Assert.Throws<SignatureVerificationException>(() => file.VerifyAndDecrypt(garbage, "k", "fp", IssuedAt));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(32)]
+    [InlineData(120)]
+    [InlineData(2592)]
+    [InlineData(2613)]
+    [InlineData(2615)]
+    public void Verify_FailsClosed_OnAPublicKeyOfTheWrongLength(int length)
+    {
+        var file = SignedPlainFile(out _);
+
+        Assert.False(file.Verify(new byte[length]));
+        Assert.Throws<SignatureVerificationException>(() => file.VerifyAndDecrypt(new byte[length], "k", "fp", IssuedAt));
+    }
+
+    [Fact]
+    public void Verify_FailsClosed_OnAKeyForAnotherPublicKeyAlgorithm()
+    {
+        var file = SignedPlainFile(out _);
+        using var p384 = ECDsa.Create(ECCurve.NamedCurves.nistP384);
+        using var rsa = RSA.Create(2048);
+
+        Assert.False(file.Verify(p384.ExportSubjectPublicKeyInfo()));
+        Assert.False(file.Verify(rsa.ExportSubjectPublicKeyInfo()));
+        Assert.False(file.Verify(new byte[32]));
     }
 
     /// <summary>
-    /// The end-to-end form of the off-curve case, and the assertion that actually matters: a
-    /// 65-byte <c>0x04</c> point whose coordinates are not on P-256 has the right SHAPE, so it
-    /// reaches the raw-point import — and the whole call must come back as a failed verification
-    /// on every platform. On Windows/CNG the invalid parameters surface as
-    /// <see cref="PlatformNotSupportedException"/> rather than a
-    /// <see cref="System.Security.Cryptography.CryptographicException"/>, which used to escape
-    /// here while Linux and macOS failed closed.
+    /// A key of the right SHAPE (the exact ML-DSA-87 SPKI prefix and length) that is not the signer's
+    /// must come back as a failed verification, never an exception, on every platform.
     /// </summary>
     [Fact]
-    public void Verify_FailsClosed_OnAnEcdsaKeyWhosePointIsNotOnTheCurve()
+    public void Verify_FailsClosed_OnAWellShapedKeyThatIsNotTheSigners()
     {
-        var payloadJson = BuildPayloadJson(Guid.NewGuid(), "fp-abc");
-        var enc = Convert.ToBase64String(Encoding.UTF8.GetBytes(payloadJson));
-        var (_, sign, alg) = MakeSigner(LicenseScheme.EcdsaP256Sign);
-        var signature = sign(Encoding.UTF8.GetBytes(enc));
-        var file = MachineFile.Parse(BuildPem(enc, signature, alg));
-
-        var notOnCurve = new byte[65];
-        notOnCurve[0] = 0x04;
-        for (var i = 1; i < notOnCurve.Length; i++)
+        var file = SignedPlainFile(out var good);
+        var other = (byte[])good.Clone();
+        for (var i = 22; i < other.Length; i++)
         {
-            notOnCurve[i] = 0x01;
+            other[i] = 0x01;
         }
 
-        Assert.False(file.Verify(LicenseScheme.EcdsaP256Sign, notOnCurve));
-        Assert.Throws<SignatureVerificationException>(() =>
-            file.VerifyAndDecrypt(LicenseScheme.EcdsaP256Sign, notOnCurve, "k", "fp", IssuedAt));
+        Assert.True(MlDsa87.HasSpkiShape(other));
+        Assert.False(file.Verify(other));
+        Assert.Throws<SignatureVerificationException>(() => file.VerifyAndDecrypt(other, "k", "fp", IssuedAt));
     }
 
-    public static IEnumerable<object[]> AllSchemes()
-    {
-        yield return new object[] { LicenseScheme.Ed25519Sign };
-        yield return new object[] { LicenseScheme.Rsa2048Pkcs1Sign };
-        yield return new object[] { LicenseScheme.Rsa2048Pkcs1PssSign };
-        yield return new object[] { LicenseScheme.EcdsaP256Sign };
-    }
-
-    [Theory]
-    [MemberData(nameof(AllSchemes))]
-    public void Parse_VerifyAndDecrypt_RoundTrips_PlainMachineFile_ForEveryScheme(LicenseScheme scheme)
+    [Fact]
+    public void Parse_VerifyAndDecrypt_RoundTrips_PlainMachineFile()
     {
         var machineId = Guid.NewGuid();
         var payloadJson = BuildPayloadJson(machineId, "fp-plain-abc");
         var enc = Convert.ToBase64String(Encoding.UTF8.GetBytes(payloadJson));
-        var (publicKeyBytes, sign, alg) = MakeSigner(scheme);
+        var (publicKeyBytes, sign, alg) = MakeSigner();
         var signature = sign(Encoding.UTF8.GetBytes(enc));
 
-        var pem = BuildPem(enc, signature, alg);
-        var machineFile = MachineFile.Parse(pem);
+        var machineFile = MachineFile.Parse(BuildPem(enc, signature, alg));
 
-        Assert.True(machineFile.Verify(scheme, publicKeyBytes));
-        var machine = machineFile.VerifyAndDecrypt(scheme, publicKeyBytes, licenseKey: "unused", fingerprint: "fp-plain-abc", nowUnixSeconds: IssuedAt);
+        Assert.True(machineFile.Verify(publicKeyBytes));
+        var machine = machineFile.VerifyAndDecrypt(publicKeyBytes, licenseKey: "unused", fingerprint: "fp-plain-abc", nowUnixSeconds: IssuedAt);
         Assert.Equal(machineId, machine.Id);
         Assert.Equal("fp-plain-abc", machine.Fingerprint);
     }
 
     [Theory]
-    [MemberData(nameof(AllSchemes))]
-    public void Verify_FailsClosed_OnTamperedSignature_ForEveryScheme(LicenseScheme scheme)
+    [InlineData(0)]
+    [InlineData(2000)]
+    [InlineData(4626)]
+    public void Verify_FailsClosed_OnAFlippedSignatureByte(int index)
     {
         var payloadJson = BuildPayloadJson(Guid.NewGuid(), "fp-abc");
         var enc = Convert.ToBase64String(Encoding.UTF8.GetBytes(payloadJson));
-        var (publicKeyBytes, sign, alg) = MakeSigner(scheme);
+        var (publicKeyBytes, sign, alg) = MakeSigner();
         var signature = sign(Encoding.UTF8.GetBytes(enc));
-        signature[0] ^= 0xFF;
+        signature[index] ^= 0xFF;
 
-        var pem = BuildPem(enc, signature, alg);
-        var machineFile = MachineFile.Parse(pem);
-        Assert.False(machineFile.Verify(scheme, publicKeyBytes));
+        var machineFile = MachineFile.Parse(BuildPem(enc, signature, alg));
+
+        Assert.False(machineFile.Verify(publicKeyBytes));
+    }
+
+    [Theory]
+    [InlineData(4626)]
+    [InlineData(4628)]
+    [InlineData(96)]
+    [InlineData(64)]
+    [InlineData(0)]
+    public void Verify_FailsClosed_OnASignatureThatIsNot4627Bytes(int length)
+    {
+        var enc = Convert.ToBase64String(Encoding.UTF8.GetBytes(BuildPayloadJson(Guid.NewGuid(), "fp-abc")));
+        var (publicKeyBytes, sign, alg) = MakeSigner();
+        var real = sign(Encoding.UTF8.GetBytes(enc));
+        var resized = new byte[length];
+        Array.Copy(real, resized, Math.Min(length, real.Length));
+
+        var machineFile = MachineFile.Parse(BuildPem(enc, resized, alg));
+
+        Assert.False(machineFile.Verify(publicKeyBytes));
+    }
+
+    [Fact]
+    public void Verify_FailsClosed_OnASignatureMadeUnderTheLicenceFileContext()
+    {
+        var enc = Convert.ToBase64String(Encoding.UTF8.GetBytes(BuildPayloadJson(Guid.NewGuid(), "fp-abc")));
+        using var key = new MlDsaKey();
+        var signature = key.Sign(SigningContext.LicenseFile, Encoding.UTF8.GetBytes(enc));
+
+        var machineFile = MachineFile.Parse(BuildPem(enc, signature, "base64+ml-dsa-87"));
+
+        Assert.False(machineFile.Verify(key.Spki));
     }
 
     [Fact]
@@ -354,12 +390,12 @@ public class MachineFileTests
         var aesKey = Hkdf.DeriveMachineFileKey(licenseKey, fingerprint);
         var enc = BuildEncryptedEnc(plaintext, aesKey, nonce);
 
-        var (publicKeyBytes, sign, _) = MakeSigner(LicenseScheme.Ed25519Sign);
+        var (publicKeyBytes, sign, _) = MakeSigner();
         var signature = sign(Encoding.UTF8.GetBytes(enc));
-        var pem = BuildPem(enc, signature, "aes-256-gcm+ed25519+v2");
+        var pem = BuildPem(enc, signature, "aes-256-gcm+ml-dsa-87");
 
         var machineFile = MachineFile.Parse(pem);
-        var machine = machineFile.VerifyAndDecrypt(LicenseScheme.Ed25519Sign, publicKeyBytes, licenseKey, fingerprint, IssuedAt);
+        var machine = machineFile.VerifyAndDecrypt(publicKeyBytes, licenseKey, fingerprint, IssuedAt);
         Assert.Equal(machineId, machine.Id);
     }
 
@@ -378,86 +414,56 @@ public class MachineFileTests
         var aesKey = Hkdf.DeriveMachineFileKey(licenseKey, realFingerprint);
         var enc = BuildEncryptedEnc(plaintext, aesKey, nonce);
 
-        var (publicKeyBytes, sign, _) = MakeSigner(LicenseScheme.Ed25519Sign);
+        var (publicKeyBytes, sign, _) = MakeSigner();
         var signature = sign(Encoding.UTF8.GetBytes(enc));
-        var pem = BuildPem(enc, signature, "aes-256-gcm+ed25519+v2");
+        var pem = BuildPem(enc, signature, "aes-256-gcm+ml-dsa-87");
 
         var machineFile = MachineFile.Parse(pem);
         // Wrong HKDF `info` derives a different key and fails AES-GCM authentication after a
         // verified signature — that is the wrong-key-material verdict, never silent garbage.
         var ex = Assert.Throws<LicenseKeyMismatchException>(() =>
-            machineFile.VerifyAndDecrypt(LicenseScheme.Ed25519Sign, publicKeyBytes, licenseKey, "fp-wrong", IssuedAt));
+            machineFile.VerifyAndDecrypt(publicKeyBytes, licenseKey, "fp-wrong", IssuedAt));
         Assert.IsAssignableFrom<SignatureVerificationException>(ex);
     }
 
-    [Fact]
-    public void Verify_Throws_SchemeNotSupported_ForRsaJwtRs256()
-    {
-        var payloadJson = BuildPayloadJson(Guid.NewGuid(), "fp-abc");
-        var enc = Convert.ToBase64String(Encoding.UTF8.GetBytes(payloadJson));
-        // A well-formed v2 alg with the suffix the server emits for BOTH RSA schemes. Parse's
-        // format gate passes; the scheme refusal is the first thing the verifying path does.
-        var pem = BuildPem(enc, new byte[64], "base64+rsa-sha256+v2");
-        var machineFile = MachineFile.Parse(pem);
-
-        Assert.Throws<SchemeNotSupportedException>(() => machineFile.Verify(LicenseScheme.Rsa2048JwtRs256, new byte[32]));
-    }
-
-    [Fact]
-    public void VerifyAndDecrypt_Throws_SchemeNotSupported_ForRsaJwtRs256_BeforeAttemptingSignatureOrDecryption()
-    {
-        var payloadJson = BuildPayloadJson(Guid.NewGuid(), "fp-abc");
-        var enc = Convert.ToBase64String(Encoding.UTF8.GetBytes(payloadJson));
-        // Encrypted alg over a plain (non dot-separated) enc with a junk signature: neither the
-        // signature check nor the decrypt may run before the scheme refusal.
-        var pem = BuildPem(enc, new byte[64], "aes-256-gcm+rsa-sha256+v2");
-        var machineFile = MachineFile.Parse(pem);
-
-        Assert.Throws<SchemeNotSupportedException>(() =>
-            machineFile.VerifyAndDecrypt(LicenseScheme.Rsa2048JwtRs256, new byte[32], "key", "fp"));
-    }
-
     /// <summary>
-    /// D17 for machine files: the grammar, the +v2 marker and the encoding prefix are checked at
-    /// Parse, before any scheme or key is known. The signing-suffix cross-check needs the caller's
-    /// scheme and stays on the verifying path.
+    /// The alg gate is a property of the file: Parse refuses anything but the two exact
+    /// ML-DSA-87 strings, before any key or signature is looked at. Every algorithm a pre-ML-DSA server
+    /// issued is refused, never verified.
     /// </summary>
     [Theory]
+    [InlineData("base64+ed25519+v2")]
+    [InlineData("aes-256-gcm+ed25519+v2")]
     [InlineData("base64+ed25519")]
     [InlineData("aes-256-gcm+rsa-sha256")]
+    [InlineData("base64+rsa-sha256+v2")]
+    [InlineData("aes-256-gcm+rsa-sha256+v2")]
+    [InlineData("base64+rsa-pss-sha256+v2")]
+    [InlineData("base64+ecdsa-p256+v2")]
+    [InlineData("base64+ecdsa-p256-sha256")]
     [InlineData("rsa-sha256")]
-    [InlineData("base64+ed25519+v3")]
-    [InlineData("base64+ed25519+V2")]
-    [InlineData("base64+ed25519+v2junk")]
-    [InlineData("xbase64+ed25519+v2")]
-    [InlineData("base64-ed25519-v2")]
+    [InlineData("base64+ml-dsa-87+v2")]
+    [InlineData("BASE64+ML-DSA-87")]
+    [InlineData("base64+ml-dsa-65")]
+    [InlineData("base64+ecdsa-p384-sha384")]
+    [InlineData("aes-256-gcm+ecdsa-p384-sha384")]
+    [InlineData("base64+ml-dsa-87junk")]
+    [InlineData("xbase64+ml-dsa-87")]
+    [InlineData("base64-ml-dsa-87")]
     [InlineData("base64")]
     [InlineData("")]
-    public void Parse_RefusesAnAlgOutsideTheV2Grammar_BeforeAnyKeyOrSignatureWork(string alg)
+    public void Parse_RefusesAnAlgThatIsNotExactlyAnMlDsa87Value_BeforeAnyKeyOrSignatureWork(string alg)
     {
         var enc = Convert.ToBase64String(Encoding.UTF8.GetBytes(BuildPayloadJson(Guid.NewGuid(), "fp-abc")));
-        var (_, sign, _) = MakeSigner(LicenseScheme.Ed25519Sign);
+        var (_, sign, _) = MakeSigner();
 
         Assert.Throws<UnsupportedAlgorithmException>(() => MachineFile.Parse(BuildPem(enc, sign(Encoding.UTF8.GetBytes(enc)), alg)));
     }
 
-    [Fact]
-    public void Parse_LeavesTheSigningSuffixCrossCheck_ToTheVerifyingPath()
-    {
-        // Grammar-valid, but the suffix contradicts the scheme the caller will pass. Parse has no
-        // scheme, so it cannot judge this; VerifyAndDecrypt does, after the signature.
-        var enc = Convert.ToBase64String(Encoding.UTF8.GetBytes(BuildPayloadJson(Guid.NewGuid(), "fp-abc")));
-        var (publicKey, sign, _) = MakeSigner(LicenseScheme.Ed25519Sign);
-        var file = MachineFile.Parse(BuildPem(enc, sign(Encoding.UTF8.GetBytes(enc)), "base64+ecdsa-p256+v2"));
-
-        Assert.Throws<UnsupportedAlgorithmException>(() =>
-            file.VerifyAndDecrypt(LicenseScheme.Ed25519Sign, publicKey, "k", "fp", IssuedAt));
-    }
-
     [Theory]
     [InlineData("{\"enc\":\"AAAA\",\"sig\":\"AAAA\",\"alg\":null}")]
-    [InlineData("{\"enc\":null,\"sig\":\"AAAA\",\"alg\":\"base64+ed25519+v2\"}")]
-    [InlineData("{\"enc\":\"AAAA\",\"sig\":null,\"alg\":\"base64+ed25519+v2\"}")]
+    [InlineData("{\"enc\":null,\"sig\":\"AAAA\",\"alg\":\"base64+ml-dsa-87\"}")]
+    [InlineData("{\"enc\":\"AAAA\",\"sig\":null,\"alg\":\"base64+ml-dsa-87\"}")]
     public void Parse_Throws_OfflineFileFormatException_NotNullReferenceException_OnNullCertificateField(string certJson)
     {
         // An explicit JSON null binds into a non-nullable string on net8.0 (System.Text.Json does
@@ -465,7 +471,7 @@ public class MachineFileTests
         var body = Convert.ToBase64String(Encoding.UTF8.GetBytes(certJson));
         var pem = $"-----BEGIN MACHINE FILE-----\n{body}\n-----END MACHINE FILE-----";
 
-        var ex = Record.Exception(() => MachineFile.Parse(pem).VerifyAndDecrypt(LicenseScheme.Ed25519Sign, new byte[32], "k", "fp", IssuedAt));
+        var ex = Record.Exception(() => MachineFile.Parse(pem).VerifyAndDecrypt(new byte[MlDsa87.SpkiLength], "k", "fp", IssuedAt));
         Assert.IsType<OfflineFileFormatException>(ex);
     }
 
@@ -499,43 +505,10 @@ public class MachineFileTests
         MachineFile.ValidateTtl(ttl);
     }
 
-    /// <summary>Builds a (publicKeyBytes, signFn, algSuffix) tuple for the given scheme, using freshly-generated test keys.</summary>
-    private static (byte[] PublicKey, Func<byte[], byte[]> Sign, string Alg) MakeSigner(LicenseScheme scheme)
+    /// <summary>Builds a (publicKeyBytes, signFn, alg) tuple with a freshly-generated ML-DSA-87 test key.</summary>
+    private static (byte[] PublicKey, Func<byte[], byte[]> Sign, string Alg) MakeSigner()
     {
-        switch (scheme)
-        {
-            case LicenseScheme.Ed25519Sign:
-                {
-                    var key = Key.Create(SignatureAlgorithm.Ed25519, new KeyCreationParameters { ExportPolicy = KeyExportPolicies.AllowPlaintextExport });
-                    var publicKey = key.PublicKey.Export(KeyBlobFormat.RawPublicKey);
-                    return (publicKey, msg => SignatureAlgorithm.Ed25519.Sign(key, msg), "base64+ed25519+v2");
-                }
-
-            case LicenseScheme.Rsa2048Pkcs1Sign:
-                {
-                    var rsa = RSA.Create(2048);
-                    var publicKey = rsa.ExportSubjectPublicKeyInfo();
-                    return (publicKey, msg => rsa.SignData(msg, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1), "base64+rsa-sha256+v2");
-                }
-
-            case LicenseScheme.Rsa2048Pkcs1PssSign:
-                {
-                    var rsa = RSA.Create(2048);
-                    var publicKey = rsa.ExportSubjectPublicKeyInfo();
-                    return (publicKey, msg => rsa.SignData(msg, HashAlgorithmName.SHA256, RSASignaturePadding.Pss), "base64+rsa-pss-sha256+v2");
-                }
-
-            case LicenseScheme.EcdsaP256Sign:
-                {
-                    var ecdsa = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-                    var publicKey = ecdsa.ExportSubjectPublicKeyInfo();
-                    // DER, matching the server's ECDSA_P256_SHA256_ASN1_SIGNING — a fixture
-                    // signed as raw P1363 would test the SDK against itself, not the server.
-                    return (publicKey, msg => ecdsa.SignData(msg, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence), "base64+ecdsa-p256+v2");
-                }
-
-            default:
-                throw new NotSupportedException($"No test signer for {scheme}.");
-        }
+        var key = new MlDsaKey();
+        return (key.Spki, msg => key.Sign(SigningContext.MachineFile, msg), "base64+ml-dsa-87");
     }
 }

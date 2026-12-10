@@ -2,7 +2,6 @@ using System.Net;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using NSec.Cryptography;
 using Tamga.Sdk.Checkout;
 using Tamga.Sdk.Tests.Support;
 using Xunit;
@@ -56,7 +55,7 @@ public class ClientTests
     public async Task CheckOutLicenseAsync_ParsesReturnedCertificateIntoLicenseFile()
     {
         var (client, handler) = MakeClient();
-        var key = Key.Create(SignatureAlgorithm.Ed25519, new KeyCreationParameters { ExportPolicy = KeyExportPolicies.AllowPlaintextExport });
+        using var key = new MlDsaKey();
         var innerPayload = new JsonObject
         {
             ["data"] = new JsonObject
@@ -67,8 +66,8 @@ public class ClientTests
             },
         }.ToJsonString();
         var enc = Convert.ToBase64String(Encoding.UTF8.GetBytes(innerPayload));
-        var sig = Convert.ToBase64String(SignatureAlgorithm.Ed25519.Sign(key, Encoding.UTF8.GetBytes(enc)));
-        var certJson = new JsonObject { ["enc"] = enc, ["sig"] = sig, ["alg"] = "base64+ed25519+v2" }.ToJsonString();
+        var sig = Convert.ToBase64String(key.Sign(Tamga.Sdk.Crypto.SigningContext.LicenseFile, Encoding.UTF8.GetBytes(enc)));
+        var certJson = new JsonObject { ["enc"] = enc, ["sig"] = sig, ["alg"] = "base64+ml-dsa-87" }.ToJsonString();
         var pem = $"-----BEGIN LICENSE FILE-----\n{Convert.ToBase64String(Encoding.UTF8.GetBytes(certJson))}\n-----END LICENSE FILE-----";
 
         var responseBody = new JsonObject
@@ -80,7 +79,7 @@ public class ClientTests
                 ["attributes"] = new JsonObject
                 {
                     ["certificate"] = pem,
-                    ["algorithm"] = "base64+ed25519",
+                    ["algorithm"] = "base64+ml-dsa-87",
                     ["includes"] = new JsonArray(),
                     ["ttl"] = 3600,
                 },
@@ -90,8 +89,7 @@ public class ClientTests
 
         var licenseFile = await client.CheckOutLicenseAsync(Guid.NewGuid());
 
-        var publicKey = key.PublicKey.Export(KeyBlobFormat.RawPublicKey);
-        Assert.True(licenseFile.Verify(publicKey));
+        Assert.True(licenseFile.Verify(key.Spki));
     }
 
     [Fact]
@@ -123,13 +121,13 @@ public class ClientTests
                 ["id"] = machineId.ToString(),
                 ["attributes"] = new JsonObject { ["fingerprint"] = "fp" },
             },
-            ["meta"] = new JsonObject { ["proof"] = "v1x0.QUJD" },
+            ["meta"] = new JsonObject { ["proof"] = "v3.payload.signature" },
         }.ToJsonString();
         handler.Enqueue(HttpStatusCode.OK, body);
 
         var proof = await client.GenerateOfflineProofAsync(machineId);
 
-        Assert.Equal("QUJD", proof.RawSignatureBase64);
+        Assert.Equal("v3.payload.signature", proof.Value);
     }
 
     [Fact]
@@ -157,7 +155,7 @@ public class ClientTests
                 ["id"] = machineId.ToString(),
                 ["attributes"] = new JsonObject { ["fingerprint"] = "fp" },
             },
-            ["meta"] = new JsonObject { ["proof"] = "v1x0.QUJD" },
+            ["meta"] = new JsonObject { ["proof"] = "v3.payload.signature" },
         }.ToJsonString();
         handler.Enqueue(HttpStatusCode.OK, body);
 

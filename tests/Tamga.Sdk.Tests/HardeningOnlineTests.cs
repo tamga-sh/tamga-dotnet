@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Tamga.Sdk.Models;
 using Tamga.Sdk.Tests.Support;
 using Xunit;
@@ -438,7 +439,7 @@ public class HardeningOnlineTests
 
     private static TamgaClient SigningClient(MockHttpMessageHandler handler, bool require)
     {
-        var keySet = Tamga.Sdk.Checkout.SigningKeySet.FromPublicKeys("ebVWLo/mVPlAeLES6KmLp5AfhTrmlb7X4OORC60ElmQ=");
+        var keySet = Tamga.Sdk.Checkout.SigningKeySet.FromPublicKeys(Tamga.Sdk.Tests.Support.MlDsaVectors.PublicKeyB64);
         var options = new TamgaClientOptions
         {
             AccountId = "acct-1",
@@ -461,16 +462,18 @@ public class HardeningOnlineTests
         Assert.True((await SigningClient(handler, require: false).ValidateByKeyAsync("K")).Valid);
     }
 
-    [Fact]
-    public async Task APartialSignature_IsInvalid_NotMissing()
+    /// <summary>
+    /// Anything that carries <c>meta.signed</c> must be exactly the envelope, verified strictly even
+    /// when signing is not required: a body that LOOKS signed is never downgraded to "unsigned".
+    /// </summary>
+    [Theory]
+    [InlineData("""{"meta":{"signed":{"signature":"sig1=:AAAA:"}}}""")]
+    [InlineData("""{"meta":{"signed":"x"}}""")]
+    [InlineData("""{"meta":{"signed":null}}""")]
+    public async Task APartialEnvelope_IsInvalid_NotMissing(string wire)
     {
         var handler = new MockHttpMessageHandler();
-        handler.Enqueue(_ =>
-        {
-            var response = MockHttpMessageHandler.MakeResponse(HttpStatusCode.OK, Validation(Guid.NewGuid(), Product, Policy));
-            response.Headers.TryAddWithoutValidation("Signature", "sig1=:AAAA:");
-            return response;
-        });
+        handler.Enqueue(HttpStatusCode.OK, wire);
 
         await Assert.ThrowsAsync<ResponseSignatureInvalidException>(() => SigningClient(handler, require: false).ValidateByKeyAsync("K"));
     }
@@ -496,28 +499,25 @@ public class HardeningOnlineTests
         Assert.False(handler.Requests[2].Request.Headers.Contains("Tamga-Accept-Signature"));
     }
 
-    // ── A6: generate returns proof_v2 beside proof ───────────────────────────
+    // ── Generate returns a v3 proof, and nothing else ────────────────────────
 
     [Fact]
-    public async Task GenerateOfflineProof_ExposesProofV2_WhenTheServerSendsIt_AndNullOtherwise()
+    public async Task GenerateOfflineProof_ReturnsTheV3ProofFromMetaProof()
     {
         var (client, handler) = MakeClient();
         var machineId = Guid.NewGuid();
-        string Body(string extra) =>
-            "{\"data\":{\"type\":\"machines\",\"id\":\"" + machineId + "\",\"attributes\":{}},\"meta\":{\"proof\":\"v1x0.AAAA\"" + extra + "}}";
-        handler.Enqueue(HttpStatusCode.OK, Body(",\"proof_v2\":\"v2.payload.sig\""));
-        handler.Enqueue(HttpStatusCode.OK, Body(""));
+        string Body(string proof) =>
+            "{\"data\":{\"type\":\"machines\",\"id\":\"" + machineId + "\",\"attributes\":{}},\"meta\":{\"proof\":\"" + proof + "\"}}";
+        handler.Enqueue(HttpStatusCode.OK, Body("v3.payload.sig"));
+        handler.Enqueue(HttpStatusCode.OK, Body("v2.payload.sig"));
+        handler.Enqueue(HttpStatusCode.OK, Body("v1x0.AAAA"));
 
-        var withV2 = await client.GenerateOfflineProofAsync(machineId);
-        var without = await client.GenerateOfflineProofAsync(machineId);
+        var proof = await client.GenerateOfflineProofAsync(machineId);
 
-        Assert.Equal("v2.payload.sig", withV2.ProofV2);
-        Assert.Equal("AAAA", withV2.RawSignatureBase64);
-        Assert.Null(without.ProofV2);
-        Assert.Throws<InvalidOperationException>(() => without.VerifyV2(
-            Tamga.Sdk.Checkout.SigningKeySet.Empty,
-            new ProofV2Expectations { AccountId = Guid.Empty, MachineId = machineId, Fingerprint = "f" },
-            ProofMaxAge.Unlimited));
+        Assert.Equal("v3.payload.sig", proof.Value);
+        // A server from before the ML-DSA-87 migration answers with an old proof format: refused, never kept.
+        await Assert.ThrowsAsync<UnsupportedAlgorithmException>(() => client.GenerateOfflineProofAsync(machineId));
+        await Assert.ThrowsAsync<UnsupportedAlgorithmException>(() => client.GenerateOfflineProofAsync(machineId));
     }
 
     [Fact]
@@ -529,33 +529,69 @@ public class HardeningOnlineTests
 
     // ── Review follow-ups ────────────────────────────────────────────────────
 
-    /// <summary>Signs a response exactly as the contract's A5 describes, with a fresh test key.</summary>
+    /// <summary>Signs a response exactly as the contract's §2a describes (the body envelope), with a fresh test key.</summary>
     private sealed class TestSigner : IDisposable
     {
-        private readonly NSec.Cryptography.Key _key = NSec.Cryptography.Key.Create(NSec.Cryptography.SignatureAlgorithm.Ed25519);
+        private readonly Tamga.Sdk.Tests.Support.MlDsaKey _key = new();
 
-        public string PublicKeyB64 => Convert.ToBase64String(_key.PublicKey.Export(NSec.Cryptography.KeyBlobFormat.RawPublicKey));
+        public string PublicKeyB64 => _key.SpkiB64;
 
-        public HttpResponseMessage Sign(string method, string path, string nonce, string body, long created, byte[]? requestBody = null)
+        public HttpResponseMessage Sign(
+            string method,
+            string path,
+            string nonce,
+            string body,
+            long created,
+            byte[]? requestBody = null,
+            string alg = "ml-dsa-87",
+            bool sha256Digests = false,
+            Func<byte[], byte[]>? reshapeSignature = null,
+            Action<JsonObject>? mutateSigned = null) =>
+            MockHttpMessageHandler.MakeResponse(
+                HttpStatusCode.OK,
+                Envelope(method, path, nonce, body, created, requestBody, alg, sha256Digests, reshapeSignature, mutateSigned),
+                "application/vnd.api+json");
+
+        public string Envelope(
+            string method,
+            string path,
+            string nonce,
+            string body,
+            long created,
+            byte[]? requestBody = null,
+            string alg = "ml-dsa-87",
+            bool sha256Digests = false,
+            Func<byte[], byte[]>? reshapeSignature = null,
+            Action<JsonObject>? mutateSigned = null)
         {
-            var kid = Tamga.Sdk.Crypto.Ed25519.KeyId(PublicKeyB64);
-            var digest = "sha-256=:" + Convert.ToBase64String(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(body))) + ":";
+            var kid = _key.Kid;
+            var digestName = sha256Digests ? "sha-256" : "sha-512";
+            byte[] Hash(byte[] data) => sha256Digests
+                ? System.Security.Cryptography.SHA256.HashData(data)
+                : System.Security.Cryptography.SHA512.HashData(data);
+            var bodyBytes = System.Text.Encoding.UTF8.GetBytes(body);
+            var digest = digestName + "=:" + Convert.ToBase64String(Hash(bodyBytes)) + ":";
             var sentBody = requestBody is { Length: > 0 };
-            var parameters = $"(\"@status\" \"content-digest\" \"@method\";req \"@path\";req{(sentBody ? " \"content-digest\";req" : "")});created={created};keyid=\"{kid}\";alg=\"ed25519\";nonce=\"{nonce}\"";
+            var parameters = $"(\"@status\" \"content-digest\" \"@method\";req \"@path\";req{(sentBody ? " \"content-digest\";req" : "")});created={created};keyid=\"{kid}\";alg=\"{alg}\";nonce=\"{nonce}\"";
             var lines = new List<string> { "\"@status\": 200", $"\"content-digest\": {digest}", $"\"@method\";req: {method}", $"\"@path\";req: {path}" };
             if (sentBody)
             {
-                lines.Add("\"content-digest\";req: sha-256=:" + Convert.ToBase64String(System.Security.Cryptography.SHA256.HashData(requestBody!)) + ":");
+                lines.Add($"\"content-digest\";req: {digestName}=:" + Convert.ToBase64String(Hash(requestBody!)) + ":");
             }
 
             lines.Add($"\"@signature-params\": {parameters}");
             var signatureBase = string.Join('\n', lines);
-            var signature = NSec.Cryptography.SignatureAlgorithm.Ed25519.Sign(_key, System.Text.Encoding.UTF8.GetBytes(signatureBase));
-            var response = MockHttpMessageHandler.MakeResponse(HttpStatusCode.OK, body, "application/json");
-            response.Headers.TryAddWithoutValidation("Content-Digest", digest);
-            response.Headers.TryAddWithoutValidation("Signature-Input", "sig1=" + parameters);
-            response.Headers.TryAddWithoutValidation("Signature", $"sig1=:{Convert.ToBase64String(signature)}:");
-            return response;
+            var signature = _key.Sign(Tamga.Sdk.Crypto.SigningContext.ValidationResponse, System.Text.Encoding.UTF8.GetBytes(signatureBase));
+            signature = reshapeSignature?.Invoke(signature) ?? signature;
+            var signed = new JsonObject
+            {
+                ["body"] = Convert.ToBase64String(bodyBytes),
+                ["content_digest"] = digest,
+                ["signature_input"] = "sig1=" + parameters,
+                ["signature"] = $"sig1=:{Convert.ToBase64String(signature)}:",
+            };
+            mutateSigned?.Invoke(signed);
+            return new JsonObject { ["meta"] = new JsonObject { ["signed"] = signed } }.ToJsonString();
         }
 
         public void Dispose() => _key.Dispose();
@@ -599,7 +635,7 @@ public class HardeningOnlineTests
         {
             AccountId = "acct-1",
             BaseUrl = "https://api.tamga.test",
-            ResponseSigning = new ResponseSigningOptions(Tamga.Sdk.Checkout.SigningKeySet.FromPublicKeys("ebVWLo/mVPlAeLES6KmLp5AfhTrmlb7X4OORC60ElmQ="), Require: true),
+            ResponseSigning = new ResponseSigningOptions(Tamga.Sdk.Checkout.SigningKeySet.FromPublicKeys(Tamga.Sdk.Tests.Support.MlDsaVectors.PublicKeyB64), Require: true),
         };
         using var client = new TamgaClient(options, new HttpClient(handler));
 
@@ -619,7 +655,7 @@ public class HardeningOnlineTests
         {
             AccountId = "acct-1",
             BaseUrl = "https://api.tamga.test",
-            ResponseSigning = new ResponseSigningOptions(Tamga.Sdk.Checkout.SigningKeySet.FromPublicKeys("ebVWLo/mVPlAeLES6KmLp5AfhTrmlb7X4OORC60ElmQ="), Require: true),
+            ResponseSigning = new ResponseSigningOptions(Tamga.Sdk.Checkout.SigningKeySet.FromPublicKeys(Tamga.Sdk.Tests.Support.MlDsaVectors.PublicKeyB64), Require: true),
         };
         using var client = new TamgaClient(options, new HttpClient(handler));
 
@@ -630,37 +666,178 @@ public class HardeningOnlineTests
     }
 
     [Theory]
-    [InlineData("sig1=(\"@status\");created=1;keyid=\"0123456789abcdef\";alg=\"ed25519\";nonce=\"abcdefghijklmnopqrstuvwxyz012345\"", "sig1=:AAAA:")]
+    [InlineData("sig1=(\"@status\");created=1;keyid=\"0123456789abcdef\";alg=\"ml-dsa-87\";nonce=\"abcdefghijklmnopqrstuvwxyz012345\"", "sig1=:AAAA:")]
     [InlineData(null, "not-a-signature-header")]
     [InlineData(null, "sig1=:!!!notbase64!!!:")]
-    public async Task AMalformedSignatureHeader_IsInvalid(string? inputOverride, string signature)
+    [InlineData(null, "sig1=:AAAA:\n")]
+    public async Task AMalformedSignatureValue_IsInvalid(string? inputOverride, string signature)
     {
         using var signer = new TestSigner();
         var nonce = "abcdefghijklmnopqrstuvwxyz012345";
         var licenseId = Guid.NewGuid();
         var body = Validation(licenseId, Product, Policy);
         var handler = new MockHttpMessageHandler();
+        handler.Enqueue(request => signer.Sign(
+            "POST", "/v1/accounts/acct-1/licenses/actions/validate-key", nonce, body, BodyTs,
+            request.Content!.ReadAsByteArrayAsync().GetAwaiter().GetResult(),
+            mutateSigned: signed =>
+            {
+                signed["signature"] = signature;
+                if (inputOverride is not null)
+                {
+                    signed["signature_input"] = inputOverride;
+                }
+            }));
+        using var client = SignedClient(handler, signer.PublicKeyB64, nonce);
+
+        await Assert.ThrowsAsync<ResponseSignatureInvalidException>(() => client.ValidateByKeyAsync("K"));
+    }
+
+    /// <summary>§2a step 1: four strings, no other member at any level, no duplicated key.</summary>
+    [Theory]
+    [InlineData("extra-in-signed")]
+    [InlineData("extra-in-meta")]
+    [InlineData("extra-at-top")]
+    [InlineData("duplicate-in-signed")]
+    [InlineData("duplicate-meta")]
+    [InlineData("number-member")]
+    [InlineData("missing-member")]
+    [InlineData("unpadded-body")]
+    public async Task AnEnvelopeThatIsNotExactlyTheFourStrings_IsInvalid(string shape)
+    {
+        using var signer = new TestSigner();
+        const string nonce = "abcdefghijklmnopqrstuvwxyz012345";
+        var handler = new MockHttpMessageHandler();
         handler.Enqueue(request =>
         {
-            var response = signer.Sign("POST", "/v1/accounts/acct-1/licenses/actions/validate-key", nonce, body, DateTimeOffset.UtcNow.ToUnixTimeSeconds(), request.Content!.ReadAsByteArrayAsync().GetAwaiter().GetResult());
-            response.Headers.Remove("Signature");
-            response.Headers.TryAddWithoutValidation("Signature", signature);
-            if (inputOverride is not null)
+            var envelope = signer.Envelope("POST", SignedPath, nonce, Validation(Guid.NewGuid(), Product, Policy), BodyTs, request.Content!.ReadAsByteArrayAsync().GetAwaiter().GetResult());
+            var wire = shape switch
             {
-                response.Headers.Remove("Signature-Input");
-                response.Headers.TryAddWithoutValidation("Signature-Input", inputOverride);
-            }
-
-            return response;
+                "extra-in-signed" => envelope.Replace("{\"body\":", "{\"valid\":true,\"body\":", StringComparison.Ordinal),
+                "extra-in-meta" => envelope.Replace("{\"signed\":", "{\"valid\":true,\"signed\":", StringComparison.Ordinal),
+                "extra-at-top" => envelope.Replace("{\"meta\":", "{\"data\":{},\"meta\":", StringComparison.Ordinal),
+                "duplicate-in-signed" => envelope.Replace("{\"body\":", "{\"body\":\"e30=\",\"body\":", StringComparison.Ordinal),
+                "duplicate-meta" => envelope[..^1] + ",\"meta\":{}}",
+                "number-member" => envelope.Replace("\"signature_input\":\"", "\"signature_input\":1,\"x\":\"", StringComparison.Ordinal),
+                "missing-member" => RemoveMember(envelope, "content_digest"),
+                "unpadded-body" => UnpadBody(envelope),
+                _ => throw new InvalidOperationException(shape),
+            };
+            return MockHttpMessageHandler.MakeResponse(HttpStatusCode.OK, wire);
         });
-        var options = new TamgaClientOptions
+        using var client = SignedClient(handler, signer.PublicKeyB64, nonce);
+
+        await Assert.ThrowsAsync<ResponseSignatureInvalidException>(() => client.ValidateByKeyAsync("K"));
+    }
+
+    private static string RemoveMember(string envelope, string member)
+    {
+        var node = JsonNode.Parse(envelope)!;
+        node["meta"]!["signed"]!.AsObject().Remove(member);
+        return node.ToJsonString();
+    }
+
+    private static string UnpadBody(string envelope)
+    {
+        var node = JsonNode.Parse(envelope)!;
+        var signed = node["meta"]!["signed"]!;
+        var padded = signed["body"]!.GetValue<string>();
+        // Make sure there is padding to strip: append bytes to the body until its base64 ends in '='.
+        signed["body"] = padded.TrimEnd('=') + (padded.EndsWith('=') ? "" : "A");
+        return node.ToJsonString();
+    }
+
+    /// <summary>
+    /// §2a step 6: the keyid-named key only. A genuine signature by another key that is ALSO in the
+    /// set (a retired or leaked key) must not pass because "some key verifies".
+    /// </summary>
+    [Fact]
+    public async Task ASignatureByAnotherKeyInTheSet_UnderTheActiveKeysKid_IsInvalid()
+    {
+        using var active = new TestSigner();
+        using var retired = new TestSigner();
+        const string nonce = "abcdefghijklmnopqrstuvwxyz012345";
+        var activeKid = Tamga.Sdk.Crypto.MlDsa87.KeyId(active.PublicKeyB64);
+        var retiredKid = Tamga.Sdk.Crypto.MlDsa87.KeyId(retired.PublicKeyB64);
+        var handler = new MockHttpMessageHandler();
+        handler.Enqueue(request =>
         {
-            AccountId = "acct-1",
-            BaseUrl = "https://api.tamga.test",
-            ResponseSigning = new ResponseSigningOptions(Tamga.Sdk.Checkout.SigningKeySet.FromPublicKeys(signer.PublicKeyB64), Require: true),
-            NonceFactory = () => nonce,
-        };
-        using var client = new TamgaClient(options, new HttpClient(handler));
+            // Signed by the retired key, but claiming the active key's kid in signature_input:
+            // the signature base then names the active kid, and only the active key is tried.
+            var envelope = retired.Envelope("POST", SignedPath, nonce, Validation(Guid.NewGuid(), Product, Policy), BodyTs, request.Content!.ReadAsByteArrayAsync().GetAwaiter().GetResult());
+            return MockHttpMessageHandler.MakeResponse(HttpStatusCode.OK, envelope.Replace(retiredKid, activeKid, StringComparison.Ordinal));
+        });
+        using var client = new TamgaClient(
+            new TamgaClientOptions
+            {
+                AccountId = "acct-1",
+                BaseUrl = "https://api.tamga.test",
+                ResponseSigning = new ResponseSigningOptions(Tamga.Sdk.Checkout.SigningKeySet.FromPublicKeys(active.PublicKeyB64, retired.PublicKeyB64), Require: true),
+                NonceFactory = () => nonce,
+            },
+            new HttpClient(handler));
+
+        await Assert.ThrowsAsync<ResponseSignatureInvalidException>(() => client.ValidateByKeyAsync("K"));
+    }
+
+    [Fact]
+    public async Task ASignatureWhoseKidIsNotInTheSet_IsInvalid()
+    {
+        using var signer = new TestSigner();
+        using var stranger = new TestSigner();
+        const string nonce = "abcdefghijklmnopqrstuvwxyz012345";
+        var handler = new MockHttpMessageHandler();
+        handler.Enqueue(request => stranger.Sign("POST", SignedPath, nonce, Validation(Guid.NewGuid(), Product, Policy), BodyTs, request.Content!.ReadAsByteArrayAsync().GetAwaiter().GetResult()));
+        using var client = SignedClient(handler, signer.PublicKeyB64, nonce);
+
+        var ex = await Assert.ThrowsAsync<ResponseSignatureInvalidException>(() => client.ValidateByKeyAsync("K"));
+        Assert.Contains("kid", ex.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>The caller reads the endpoint's original body: the envelope never reaches the model decode.</summary>
+    [Fact]
+    public async Task AVerifiedAnswer_HandsTheCallerTheDecodedBody_NotTheEnvelope()
+    {
+        using var signer = new TestSigner();
+        const string nonce = "abcdefghijklmnopqrstuvwxyz012345";
+        var licenseId = Guid.NewGuid();
+        var handler = new MockHttpMessageHandler();
+        handler.Enqueue(request => signer.Sign("POST", SignedPath, nonce, Validation(licenseId, Product, Policy), BodyTs, request.Content!.ReadAsByteArrayAsync().GetAwaiter().GetResult()));
+        using var client = SignedClient(handler, signer.PublicKeyB64, nonce);
+
+        var result = await client.ValidateByKeyAsync("K");
+
+        Assert.True(result.Valid);
+        Assert.Equal(licenseId, result.License!.Id);
+    }
+
+    /// <summary>A signature made under another format's context (here the licence-file one) never verifies a response.</summary>
+    [Fact]
+    public async Task AResponseSignedUnderAnotherContext_IsInvalid()
+    {
+        using var signer = new TestSigner();
+        using var key = new Tamga.Sdk.Tests.Support.MlDsaKey();
+        const string nonce = "abcdefghijklmnopqrstuvwxyz012345";
+        var handler = new MockHttpMessageHandler();
+        handler.Enqueue(request =>
+        {
+            var body = Validation(Guid.NewGuid(), Product, Policy);
+            var requestBytes = request.Content!.ReadAsByteArrayAsync().GetAwaiter().GetResult();
+            var genuine = JsonNode.Parse(signer.Envelope("POST", SignedPath, nonce, body, BodyTs, requestBytes))!["meta"]!["signed"]!;
+            var input = genuine["signature_input"]!.GetValue<string>().Replace(Tamga.Sdk.Crypto.MlDsa87.KeyId(signer.PublicKeyB64), key.Kid, StringComparison.Ordinal);
+            var signatureBase = string.Join('\n',
+                "\"@status\": 200",
+                $"\"content-digest\": {genuine["content_digest"]!.GetValue<string>()}",
+                "\"@method\";req: POST",
+                $"\"@path\";req: {SignedPath}",
+                "\"content-digest\";req: sha-512=:" + Convert.ToBase64String(System.Security.Cryptography.SHA512.HashData(requestBytes)) + ":",
+                $"\"@signature-params\": {input["sig1=".Length..]}");
+            var wrong = key.Sign(Tamga.Sdk.Crypto.SigningContext.LicenseFile, System.Text.Encoding.UTF8.GetBytes(signatureBase));
+            genuine["signature_input"] = input;
+            genuine["signature"] = $"sig1=:{Convert.ToBase64String(wrong)}:";
+            return MockHttpMessageHandler.MakeResponse(HttpStatusCode.OK, new JsonObject { ["meta"] = new JsonObject { ["signed"] = genuine.DeepClone() } }.ToJsonString());
+        });
+        using var client = SignedClient(handler, key.SpkiB64, nonce);
 
         await Assert.ThrowsAsync<ResponseSignatureInvalidException>(() => client.ValidateByKeyAsync("K"));
     }
@@ -683,6 +860,196 @@ public class HardeningOnlineTests
             NonceFactory = () => nonce,
         };
         using var client = new TamgaClient(options, new HttpClient(handler));
+
+        await Assert.ThrowsAsync<ResponseSignatureInvalidException>(() => client.ValidateByKeyAsync("K"));
+    }
+
+    private static TamgaClient SignedClient(MockHttpMessageHandler handler, string publicKeyB64, string nonce) =>
+        new(
+            new TamgaClientOptions
+            {
+                AccountId = "acct-1",
+                BaseUrl = "https://api.tamga.test",
+                ResponseSigning = new ResponseSigningOptions(Tamga.Sdk.Checkout.SigningKeySet.FromPublicKeys(publicKeyB64), Require: true),
+                NonceFactory = () => nonce,
+            },
+            new HttpClient(handler));
+
+    private static TamgaClient SignedClient(MockHttpMessageHandler handler, Tamga.Sdk.Checkout.SigningKeySet keySet, string nonce) =>
+        new(
+            new TamgaClientOptions
+            {
+                AccountId = "acct-1",
+                BaseUrl = "https://api.tamga.test",
+                ResponseSigning = new ResponseSigningOptions(keySet, Require: true),
+                NonceFactory = () => nonce,
+            },
+            new HttpClient(handler));
+
+    private static Tamga.Sdk.Models.SigningKeyResource KeyResource(string publicKeyB64, string? status, string? retired)
+    {
+        var attributes = new JsonObject { ["algorithm"] = "ml_dsa_87", ["publicKey"] = publicKeyB64, ["created"] = "2026-01-01T00:00:00Z" };
+        if (status is not null)
+        {
+            attributes["status"] = status;
+        }
+
+        if (retired is not null)
+        {
+            attributes["retired"] = retired;
+        }
+
+        var json = new JsonObject { ["type"] = "signing-keys", ["id"] = Tamga.Sdk.Crypto.MlDsa87.KeyId(publicKeyB64), ["attributes"] = attributes }.ToJsonString();
+        return JsonSerializer.Deserialize<Tamga.Sdk.Models.SigningKeyResource>(json, TamgaJsonOptions.Default)!;
+    }
+
+    /// <summary>
+    /// UPDATE 4: liveness is an allowlist. Only a fetched key whose status is exactly "active" and
+    /// which has no retired value verifies a response; a genuine signature by any other key fails at
+    /// the key step, after the digests and before the signature check.
+    /// </summary>
+    [Theory]
+    [InlineData("retired", null)]
+    [InlineData("Active", null)]
+    [InlineData("ACTIVE", null)]
+    [InlineData("active ", null)]
+    [InlineData("revoked", null)]
+    [InlineData("", null)]
+    [InlineData(null, null)]
+    [InlineData("active", "2026-06-01T00:00:00Z")]
+    public async Task AGenuineSignatureByANonLiveFetchedKey_IsInvalid_AtTheKeyStep(string? status, string? retired)
+    {
+        using var signer = new TestSigner();
+        const string nonce = "abcdefghijklmnopqrstuvwxyz012345";
+        var handler = new MockHttpMessageHandler();
+        handler.Enqueue(request => signer.Sign("POST", SignedPath, nonce, Validation(Guid.NewGuid(), Product, Policy), BodyTs, request.Content!.ReadAsByteArrayAsync().GetAwaiter().GetResult()));
+        var keySet = Tamga.Sdk.Checkout.SigningKeySet.FromResources([KeyResource(signer.PublicKeyB64, status, retired)]);
+        using var client = SignedClient(handler, keySet, nonce);
+
+        var ex = await Assert.ThrowsAsync<ResponseSignatureInvalidException>(() => client.ValidateByKeyAsync("K"));
+
+        Assert.Equal("RESPONSE_SIGNATURE_INVALID", ex.Code);
+        Assert.Contains($"the key with kid '{Tamga.Sdk.Crypto.MlDsa87.KeyId(signer.PublicKeyB64)}' is not live", ex.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>The same fetched key with status exactly "active" and no retired value verifies.</summary>
+    [Fact]
+    public async Task AGenuineSignatureByALiveFetchedKey_Verifies()
+    {
+        using var signer = new TestSigner();
+        const string nonce = "abcdefghijklmnopqrstuvwxyz012345";
+        var handler = new MockHttpMessageHandler();
+        handler.Enqueue(request => signer.Sign("POST", SignedPath, nonce, Validation(Guid.NewGuid(), Product, Policy), BodyTs, request.Content!.ReadAsByteArrayAsync().GetAwaiter().GetResult()));
+        var keySet = Tamga.Sdk.Checkout.SigningKeySet.FromResources([KeyResource(signer.PublicKeyB64, "active", null)]);
+        using var client = SignedClient(handler, keySet, nonce);
+
+        Assert.True((await client.ValidateByKeyAsync("K")).Valid);
+    }
+
+    /// <summary>Pinned keys are live unless the application marks them retired.</summary>
+    [Fact]
+    public async Task APinnedKey_IsLive_UnlessTheApplicationMarksItRetired()
+    {
+        using var signer = new TestSigner();
+        const string nonce = "abcdefghijklmnopqrstuvwxyz012345";
+        var handler = new MockHttpMessageHandler();
+        handler.Enqueue(request => signer.Sign("POST", SignedPath, nonce, Validation(Guid.NewGuid(), Product, Policy), BodyTs, request.Content!.ReadAsByteArrayAsync().GetAwaiter().GetResult()));
+        handler.Enqueue(request => signer.Sign("POST", SignedPath, nonce, Validation(Guid.NewGuid(), Product, Policy), BodyTs, request.Content!.ReadAsByteArrayAsync().GetAwaiter().GetResult()));
+
+        using (var pinned = SignedClient(handler, Tamga.Sdk.Checkout.SigningKeySet.FromPublicKeys(signer.PublicKeyB64), nonce))
+        {
+            Assert.True((await pinned.ValidateByKeyAsync("K")).Valid);
+        }
+
+        var retiredSet = new Tamga.Sdk.Checkout.SigningKeySet([Tamga.Sdk.Models.SigningKey.FromMlDsa87PublicKey(signer.PublicKeyB64, Tamga.Sdk.Models.SigningKey.RetiredStatus)]);
+        using var retiredClient = SignedClient(handler, retiredSet, nonce);
+        var ex = await Assert.ThrowsAsync<ResponseSignatureInvalidException>(() => retiredClient.ValidateByKeyAsync("K"));
+        Assert.Contains("is not live", ex.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>A verified body is still parsed strictly: a duplicated key would let two readers see two answers.</summary>
+    [Fact]
+    public async Task AGenuinelySignedBodyWithADuplicatedKey_IsInvalid_AtTheStrictJsonStep()
+    {
+        using var signer = new TestSigner();
+        const string nonce = "abcdefghijklmnopqrstuvwxyz012345";
+        var body = Validation(Guid.NewGuid(), Product, Policy).Replace("\"meta\":{", "\"meta\":{\"valid\":false,", StringComparison.Ordinal);
+        var handler = new MockHttpMessageHandler();
+        handler.Enqueue(request => signer.Sign("POST", SignedPath, nonce, body, BodyTs, request.Content!.ReadAsByteArrayAsync().GetAwaiter().GetResult()));
+        using var client = SignedClient(handler, signer.PublicKeyB64, nonce);
+
+        var ex = await Assert.ThrowsAsync<ResponseSignatureInvalidException>(() => client.ValidateByKeyAsync("K"));
+
+        Assert.Contains("the signed body is not strict JSON (duplicate key 'valid')", ex.Message, StringComparison.Ordinal);
+    }
+
+    private const string SignedPath = "/v1/accounts/acct-1/licenses/actions/validate-key";
+
+    /// <summary>The <c>meta.ts</c> that <see cref="Validation"/> bodies carry; <c>created</c> must sit within 60 s of it, or a negative test below would pass on the skew check instead of the property it names.</summary>
+    private static readonly long BodyTs = DateTimeOffset.Parse("2026-11-30T00:00:00Z").ToUnixTimeSeconds();
+
+    [Fact]
+    public async Task ASignedRequest_AsksForTheMlDsa87Algorithm_AndTheAnswerVerifiesWithSha512Digests()
+    {
+        using var signer = new TestSigner();
+        const string nonce = "abcdefghijklmnopqrstuvwxyz012345";
+        var handler = new MockHttpMessageHandler();
+        handler.Enqueue(request => signer.Sign("POST", SignedPath, nonce, Validation(Guid.NewGuid(), Product, Policy), BodyTs, request.Content!.ReadAsByteArrayAsync().GetAwaiter().GetResult()));
+        using var client = SignedClient(handler, signer.PublicKeyB64, nonce);
+
+        var result = await client.ValidateByKeyAsync("K");
+
+        Assert.True(result.Valid);
+        Assert.Equal(
+            $"algorithm=\"ml-dsa-87\"; nonce=\"{nonce}\"",
+            handler.Requests[0].Request.Headers.GetValues("Tamga-Accept-Signature").Single());
+    }
+
+    [Theory]
+    [InlineData("ed25519")]
+    [InlineData("ecdsa-p256-sha256")]
+    [InlineData("rsa-v1_5-sha256")]
+    [InlineData("ecdsa-p384-sha384")]
+    [InlineData("ML-DSA-87")]
+    [InlineData("ml-dsa-65")]
+    public async Task AnAnswerSignedUnderAnotherAlgorithmLabel_IsInvalid_EvenWithAGenuineMlDsa87Signature(string alg)
+    {
+        using var signer = new TestSigner();
+        const string nonce = "abcdefghijklmnopqrstuvwxyz012345";
+        var handler = new MockHttpMessageHandler();
+        handler.Enqueue(request => signer.Sign("POST", SignedPath, nonce, Validation(Guid.NewGuid(), Product, Policy), BodyTs, request.Content!.ReadAsByteArrayAsync().GetAwaiter().GetResult(), alg: alg));
+        using var client = SignedClient(handler, signer.PublicKeyB64, nonce);
+
+        await Assert.ThrowsAsync<ResponseSignatureInvalidException>(() => client.ValidateByKeyAsync("K"));
+    }
+
+    [Fact]
+    public async Task AnAnswerWithSha256Digests_IsInvalid_EvenWhenTheSignatureCoversThem()
+    {
+        using var signer = new TestSigner();
+        const string nonce = "abcdefghijklmnopqrstuvwxyz012345";
+        var handler = new MockHttpMessageHandler();
+        handler.Enqueue(request => signer.Sign("POST", SignedPath, nonce, Validation(Guid.NewGuid(), Product, Policy), BodyTs, request.Content!.ReadAsByteArrayAsync().GetAwaiter().GetResult(), sha256Digests: true));
+        using var client = SignedClient(handler, signer.PublicKeyB64, nonce);
+
+        await Assert.ThrowsAsync<ResponseSignatureInvalidException>(() => client.ValidateByKeyAsync("K"));
+    }
+
+    [Theory]
+    [InlineData(64)]
+    [InlineData(96)]
+    [InlineData(4626)]
+    [InlineData(4628)]
+    public async Task AnAnswerWhoseSignatureIsNotExactly4627Bytes_IsInvalid(int length)
+    {
+        using var signer = new TestSigner();
+        const string nonce = "abcdefghijklmnopqrstuvwxyz012345";
+        var handler = new MockHttpMessageHandler();
+        handler.Enqueue(request => signer.Sign(
+            "POST", SignedPath, nonce, Validation(Guid.NewGuid(), Product, Policy), BodyTs,
+            request.Content!.ReadAsByteArrayAsync().GetAwaiter().GetResult(),
+            reshapeSignature: sig => { var resized = new byte[length]; Array.Copy(sig, resized, Math.Min(length, sig.Length)); return resized; }));
+        using var client = SignedClient(handler, signer.PublicKeyB64, nonce);
 
         await Assert.ThrowsAsync<ResponseSignatureInvalidException>(() => client.ValidateByKeyAsync("K"));
     }
@@ -787,7 +1154,7 @@ public class HardeningOnlineTests
     public async Task SigningKeyMissing_IsATypedError_NeverASilentDowngrade_EvenWhenSigningIsNotRequired(bool require)
     {
         // The server never answers unsigned when a signature was requested and the account has no
-        // Ed25519 key: it answers 422 SIGNING_KEY_MISSING, whatever `Require` says client-side.
+        // ML-DSA-87 key: it answers 422 SIGNING_KEY_MISSING, whatever `Require` says client-side.
         var handler = new MockHttpMessageHandler();
         handler.Enqueue(HttpStatusCode.UnprocessableEntity, """{"errors":[{"status":"422","code":"SIGNING_KEY_MISSING","detail":"no key"}]}""");
 
@@ -798,7 +1165,7 @@ public class HardeningOnlineTests
     }
 
     [Fact]
-    public async Task ASignedRequest_AsksForTheIdentityEncoding_SoTheDigestIsOverTheBytesTheServerSigned()
+    public async Task ASignedRequest_AsksForTheIdentityEncoding_SoTheEnvelopeArrivesReadable()
     {
         var handler = new MockHttpMessageHandler();
         handler.Enqueue(HttpStatusCode.OK, Validation(Guid.NewGuid(), Product, Policy));
@@ -812,42 +1179,34 @@ public class HardeningOnlineTests
         Assert.False(handler.Requests[1].Request.Headers.Contains("Accept-Encoding"));
     }
 
+    /// <summary>
+    /// A content-coded envelope that nothing decompressed cannot be read as the envelope. With
+    /// signatures required that is a refusal; it is never hashed or parsed as received.
+    /// </summary>
     [Fact]
-    public async Task ASignedAnswerThatArrivesContentEncoded_FailsVerification_RatherThanBeingHashedAsReceived()
+    public async Task ASignedAnswerThatArrivesStillContentEncoded_IsRefused_NotParsedAsReceived()
     {
         using var signer = new TestSigner();
         const string nonce = "abcdefghijklmnopqrstuvwxyz012345";
         var handler = new MockHttpMessageHandler();
         handler.Enqueue(request =>
         {
-            var body = Validation(Guid.NewGuid(), Product, Policy);
-            var signed = signer.Sign("POST", "/v1/accounts/acct-1/licenses/actions/validate-key", nonce, body, DateTimeOffset.UtcNow.ToUnixTimeSeconds(), request.Content!.ReadAsByteArrayAsync().GetAwaiter().GetResult());
+            var envelope = signer.Envelope(
+                "POST", SignedPath, nonce, Validation(Guid.NewGuid(), Product, Policy), BodyTs,
+                request.Content!.ReadAsByteArrayAsync().GetAwaiter().GetResult());
 
-            // A relay that gzips the body after it was signed: the bytes received are the compressed ones.
             using var compressed = new MemoryStream();
             using (var gzip = new System.IO.Compression.GZipStream(compressed, System.IO.Compression.CompressionLevel.Fastest, leaveOpen: true))
             {
-                gzip.Write(System.Text.Encoding.UTF8.GetBytes(body));
+                gzip.Write(System.Text.Encoding.UTF8.GetBytes(envelope));
             }
 
             var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(compressed.ToArray()) };
             response.Content.Headers.ContentEncoding.Add("gzip");
-            foreach (var header in signed.Headers)
-            {
-                response.Headers.TryAddWithoutValidation(header.Key, header.Value);
-            }
-
             return response;
         });
-        var options = new TamgaClientOptions
-        {
-            AccountId = "acct-1",
-            BaseUrl = "https://api.tamga.test",
-            ResponseSigning = new ResponseSigningOptions(Tamga.Sdk.Checkout.SigningKeySet.FromPublicKeys(signer.PublicKeyB64), Require: true),
-            NonceFactory = () => nonce,
-        };
-        using var client = new TamgaClient(options, new HttpClient(handler));
+        using var client = SignedClient(handler, signer.PublicKeyB64, nonce);
 
-        await Assert.ThrowsAsync<ResponseSignatureInvalidException>(() => client.ValidateByKeyAsync("K"));
+        await Assert.ThrowsAsync<ResponseSignatureMissingException>(() => client.ValidateByKeyAsync("K"));
     }
 }

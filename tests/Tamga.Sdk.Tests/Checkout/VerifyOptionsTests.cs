@@ -62,7 +62,7 @@ public class VerifyOptionsTests
         var payload = b.MachinePayload(a => a["owner_id"] = "01936f3e-0000-7000-8000-00000000f001");
 
         var verified = MachineFile.Parse(b.MachinePem(payload, encrypted: true)).VerifyWithKeySet(
-            LicenseScheme.Ed25519Sign, b.KeySet, OfflineFileBuilder.LicenseKey, OfflineFileBuilder.Fingerprint,
+            b.KeySet, OfflineFileBuilder.LicenseKey, OfflineFileBuilder.Fingerprint,
             new MachineVerifyOptions { TimeProvider = new FixedClock(Now) });
 
         Assert.Equal(OfflineFileBuilder.LicenseId, verified.Machine.LicenseId);
@@ -235,7 +235,7 @@ public class VerifyOptionsTests
         Assert.Equal("FILE_NOT_YET_VALID", ex.Code);
         Assert.Throws<FileNotYetValidException>(() => LicenseFile.Parse(licPem).VerifyAndDecrypt(b.PublicKey, OfflineFileBuilder.LicenseKey, rolledBack));
         Assert.Throws<FileNotYetValidException>(() => MachineFile.Parse(machinePem).VerifyWithKeySet(
-            LicenseScheme.Ed25519Sign, b.KeySet, OfflineFileBuilder.LicenseKey, OfflineFileBuilder.Fingerprint, rolledBack));
+            b.KeySet, OfflineFileBuilder.LicenseKey, OfflineFileBuilder.Fingerprint, rolledBack));
 
         // Inside the 60 s skew it is fine.
         LicenseFile.Parse(licPem).VerifyWithKeySet(b.KeySet, OfflineFileBuilder.LicenseKey, OfflineFileBuilder.Iat - 60);
@@ -267,14 +267,14 @@ public class VerifyOptionsTests
         var pem = b.MachinePem(b.MachinePayload(), encrypted: false);
 
         var ex = Assert.Throws<FingerprintMismatchException>(() => MachineFile.Parse(pem).VerifyWithKeySet(
-            LicenseScheme.Ed25519Sign, b.KeySet, OfflineFileBuilder.LicenseKey, "another-machine", MachineAt(Now)));
+            b.KeySet, OfflineFileBuilder.LicenseKey, "another-machine", MachineAt(Now)));
         Assert.Equal("FINGERPRINT_MISMATCH", ex.Code);
 
         Assert.Throws<FingerprintMismatchException>(() => MachineFile.Parse(pem).VerifyAndDecrypt(
-            LicenseScheme.Ed25519Sign, b.PublicKey, OfflineFileBuilder.LicenseKey, "another-machine", Now));
+            b.PublicKey, OfflineFileBuilder.LicenseKey, "another-machine", Now));
 
         MachineFile.Parse(pem).VerifyWithKeySet(
-            LicenseScheme.Ed25519Sign, b.KeySet, OfflineFileBuilder.LicenseKey, OfflineFileBuilder.Fingerprint, MachineAt(Now));
+            b.KeySet, OfflineFileBuilder.LicenseKey, OfflineFileBuilder.Fingerprint, MachineAt(Now));
     }
 
     [Fact]
@@ -284,7 +284,7 @@ public class VerifyOptionsTests
         var pem = b.MachinePem(b.MachinePayload(), encrypted: false);
 
         Assert.Throws<FingerprintMismatchException>(() => MachineFile.Parse(pem).VerifyWithKeySet(
-            LicenseScheme.Ed25519Sign, b.KeySet, OfflineFileBuilder.LicenseKey, string.Empty, MachineAt(Now)));
+            b.KeySet, OfflineFileBuilder.LicenseKey, string.Empty, MachineAt(Now)));
     }
 
     [Fact]
@@ -292,17 +292,17 @@ public class VerifyOptionsTests
     {
         using var b = new OfflineFileBuilder();
         var plain = MachineFile.Parse(b.MachinePem(b.MachinePayload(), false));
-        Assert.Throws<FileEncryptionRequiredException>(() => plain.VerifyWithKeySet(LicenseScheme.Ed25519Sign, b.KeySet,
+        Assert.Throws<FileEncryptionRequiredException>(() => plain.VerifyWithKeySet(b.KeySet,
             OfflineFileBuilder.LicenseKey, OfflineFileBuilder.Fingerprint, MachineAt(Now, o => o with { RequireEncrypted = true })));
 
         var noExp = MachineFile.Parse(b.MachinePem(b.MachinePayload(meta: m => m.Remove("exp")), true));
-        Assert.Throws<ExpiryRequiredException>(() => noExp.VerifyWithKeySet(LicenseScheme.Ed25519Sign, b.KeySet,
+        Assert.Throws<ExpiryRequiredException>(() => noExp.VerifyWithKeySet(b.KeySet,
             OfflineFileBuilder.LicenseKey, OfflineFileBuilder.Fingerprint, MachineAt(Now, o => o with { RequireExpiry = true })));
 
         var file = MachineFile.Parse(b.MachinePem(b.MachinePayload(), true));
-        Assert.Throws<LicenseMismatchException>(() => file.VerifyWithKeySet(LicenseScheme.Ed25519Sign, b.KeySet,
+        Assert.Throws<LicenseMismatchException>(() => file.VerifyWithKeySet(b.KeySet,
             OfflineFileBuilder.LicenseKey, OfflineFileBuilder.Fingerprint, MachineAt(Now, o => o with { ExpectedLicenseId = Guid.NewGuid() })));
-        Assert.Throws<PolicyMismatchException>(() => file.VerifyWithKeySet(LicenseScheme.Ed25519Sign, b.KeySet,
+        Assert.Throws<PolicyMismatchException>(() => file.VerifyWithKeySet(b.KeySet,
             OfflineFileBuilder.LicenseKey, OfflineFileBuilder.Fingerprint, MachineAt(Now, o => o with { ExpectedPolicyIds = [Guid.NewGuid()] })));
     }
 
@@ -318,24 +318,23 @@ public class VerifyOptionsTests
     {
         using var b = new OfflineFileBuilder();
         var pem = b.MachinePem(b.MachinePayload(a => a.Remove(missing)), encrypted: true);
-        var scheme = LicenseScheme.Ed25519Sign;
         var key = OfflineFileBuilder.LicenseKey;
         var fp = OfflineFileBuilder.Fingerprint;
 
         // New options-taking overloads, single key and key set.
-        Assert.Throws<OfflineFileFormatException>(() => MachineFile.Parse(pem).VerifyWithClaims(scheme, b.PublicKey, key, fp, MachineAt(Now)));
-        Assert.Throws<OfflineFileFormatException>(() => MachineFile.Parse(pem).VerifyAndDecrypt(scheme, b.PublicKey, key, fp, MachineAt(Now)));
-        Assert.Throws<OfflineFileFormatException>(() => MachineFile.Parse(pem).VerifyWithKeySet(scheme, b.KeySet, key, fp, MachineAt(Now)));
+        Assert.Throws<OfflineFileFormatException>(() => MachineFile.Parse(pem).VerifyWithClaims(b.PublicKey, key, fp, MachineAt(Now)));
+        Assert.Throws<OfflineFileFormatException>(() => MachineFile.Parse(pem).VerifyAndDecrypt(b.PublicKey, key, fp, MachineAt(Now)));
+        Assert.Throws<OfflineFileFormatException>(() => MachineFile.Parse(pem).VerifyWithKeySet(b.KeySet, key, fp, MachineAt(Now)));
 
         // The original (long nowUnixSeconds) overloads.
-        Assert.Throws<OfflineFileFormatException>(() => MachineFile.Parse(pem).VerifyAndDecrypt(scheme, b.PublicKey, key, fp, Now));
-        Assert.Throws<OfflineFileFormatException>(() => MachineFile.Parse(pem).VerifyWithClaims(scheme, b.PublicKey, key, fp, Now));
-        Assert.Throws<OfflineFileFormatException>(() => MachineFile.Parse(pem).VerifyWithKeySet(scheme, b.KeySet, key, fp, Now));
-        Assert.Throws<OfflineFileFormatException>(() => MachineFile.Parse(pem).VerifyAndDecrypt(scheme, b.KeySet, key, fp, Now));
+        Assert.Throws<OfflineFileFormatException>(() => MachineFile.Parse(pem).VerifyAndDecrypt(b.PublicKey, key, fp, Now));
+        Assert.Throws<OfflineFileFormatException>(() => MachineFile.Parse(pem).VerifyWithClaims(b.PublicKey, key, fp, Now));
+        Assert.Throws<OfflineFileFormatException>(() => MachineFile.Parse(pem).VerifyWithKeySet(b.KeySet, key, fp, Now));
+        Assert.Throws<OfflineFileFormatException>(() => MachineFile.Parse(pem).VerifyAndDecrypt(b.KeySet, key, fp, Now));
 
         // The clock-less overloads.
-        Assert.Throws<OfflineFileFormatException>(() => MachineFile.Parse(pem).VerifyAndDecrypt(scheme, b.PublicKey, key, fp));
-        Assert.Throws<OfflineFileFormatException>(() => MachineFile.Parse(pem).VerifyAndDecrypt(scheme, b.KeySet, key, fp));
+        Assert.Throws<OfflineFileFormatException>(() => MachineFile.Parse(pem).VerifyAndDecrypt(b.PublicKey, key, fp));
+        Assert.Throws<OfflineFileFormatException>(() => MachineFile.Parse(pem).VerifyAndDecrypt(b.KeySet, key, fp));
     }
 
     [Theory]
@@ -358,7 +357,7 @@ public class VerifyOptionsTests
         var pem = b.MachinePem(b.MachinePayload(), encrypted: true);
 
         var machine = MachineFile.Parse(pem).VerifyWithKeySet(
-            LicenseScheme.Ed25519Sign, b.KeySet, OfflineFileBuilder.LicenseKey, OfflineFileBuilder.Fingerprint, MachineAt(Now)).Machine;
+            b.KeySet, OfflineFileBuilder.LicenseKey, OfflineFileBuilder.Fingerprint, MachineAt(Now)).Machine;
 
         Assert.Equal(OfflineFileBuilder.LicenseId, machine.LicenseId);
         Assert.Equal(OfflineFileBuilder.PolicyId, machine.PolicyId);
@@ -458,8 +457,8 @@ public class VerifyOptionsTests
         var file = MachineFile.Parse(b.MachinePem(b.MachinePayload(), true));
         var options = MachineAt(Now);
 
-        var machine = file.VerifyAndDecrypt(LicenseScheme.Ed25519Sign, b.PublicKey, OfflineFileBuilder.LicenseKey, OfflineFileBuilder.Fingerprint, options);
-        var verified = file.VerifyWithClaims(LicenseScheme.Ed25519Sign, b.PublicKey, OfflineFileBuilder.LicenseKey, OfflineFileBuilder.Fingerprint, options);
+        var machine = file.VerifyAndDecrypt(b.PublicKey, OfflineFileBuilder.LicenseKey, OfflineFileBuilder.Fingerprint, options);
+        var verified = file.VerifyWithClaims(b.PublicKey, OfflineFileBuilder.LicenseKey, OfflineFileBuilder.Fingerprint, options);
         var (deconstructedMachine, claims) = verified;
         var (license, licenseClaims) = LicenseFile.Parse(b.LicensePem(b.LicensePayload(), true)).VerifyWithClaims(b.PublicKey, OfflineFileBuilder.LicenseKey, At(Now));
 

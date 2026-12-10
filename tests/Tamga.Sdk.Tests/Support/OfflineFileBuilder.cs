@@ -2,7 +2,6 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using NSec.Cryptography;
 using Tamga.Sdk.Checkout;
 using Tamga.Sdk.Crypto;
 
@@ -26,13 +25,14 @@ internal sealed class OfflineFileBuilder : IDisposable
     public const string Fingerprint = "fp-secure-machine-1";
     public const long Iat = 1_767_225_600;
 
-    private readonly Key _key = Key.Create(SignatureAlgorithm.Ed25519, new KeyCreationParameters { ExportPolicy = KeyExportPolicies.AllowPlaintextExport });
+    private readonly MlDsaKey _key = new();
 
-    public byte[] PublicKey => _key.PublicKey.Export(KeyBlobFormat.RawPublicKey);
+    /// <summary>The 2614-byte ML-DSA-87 SubjectPublicKeyInfo DER.</summary>
+    public byte[] PublicKey => _key.Spki;
 
-    public string PublicKeyB64 => Convert.ToBase64String(PublicKey);
+    public string PublicKeyB64 => _key.SpkiB64;
 
-    public string Kid => Tamga.Sdk.Crypto.Ed25519.KeyId(PublicKeyB64);
+    public string Kid => _key.Kid;
 
     public SigningKeySet KeySet => SigningKeySet.FromPublicKeys(PublicKeyB64);
 
@@ -90,7 +90,7 @@ internal sealed class OfflineFileBuilder : IDisposable
             enc = Convert.ToBase64String(plaintext);
         }
 
-        return Wrap("LICENSE", enc, encrypted ? "aes-256-gcm+ed25519+v2" : "base64+ed25519+v2");
+        return Wrap("LICENSE", enc, encrypted ? "aes-256-gcm+ml-dsa-87" : "base64+ml-dsa-87");
     }
 
     public string MachinePem(JsonObject payload, bool encrypted)
@@ -108,12 +108,34 @@ internal sealed class OfflineFileBuilder : IDisposable
             enc = Convert.ToBase64String(plaintext);
         }
 
-        return Wrap("MACHINE", enc, encrypted ? "aes-256-gcm+ed25519+v2" : "base64+ed25519+v2");
+        return Wrap("MACHINE", enc, encrypted ? "aes-256-gcm+ml-dsa-87" : "base64+ml-dsa-87");
     }
+
+    /// <summary>A plain file whose payload is exactly <paramref name="payloadJson"/>, signed — for strict-JSON cases a <see cref="JsonObject"/> cannot express.</summary>
+    public string PlainPemFromJson(string kind, string payloadJson) =>
+        Wrap(kind, Convert.ToBase64String(Encoding.UTF8.GetBytes(payloadJson)), "base64+ml-dsa-87");
+
+    /// <summary>A certificate whose JSON is exactly <paramref name="certificateJson"/> (unsigned outer layer).</summary>
+    public static string PemFromCertificateJson(string kind, string certificateJson) =>
+        $"-----BEGIN {kind} FILE-----\n{Convert.ToBase64String(Encoding.UTF8.GetBytes(certificateJson))}\n-----END {kind} FILE-----";
+
+    /// <summary>The base64 signature over <paramref name="enc"/> under the context of <paramref name="kind"/>.</summary>
+    public string SignEnc(string kind, string enc) =>
+        Convert.ToBase64String(_key.Sign(kind == "LICENSE" ? SigningContext.LicenseFile : SigningContext.MachineFile, Encoding.UTF8.GetBytes(enc)));
+
+    /// <summary>A v3 offline proof over exactly <paramref name="payloadJson"/>, signed under the offline-proof context.</summary>
+    public string ProofFromJson(string payloadJson)
+    {
+        var payload = Base64Url(Encoding.UTF8.GetBytes(payloadJson));
+        return $"v3.{payload}.{Base64Url(_key.Sign(SigningContext.OfflineProof, Encoding.ASCII.GetBytes(payload)))}";
+    }
+
+    private static string Base64Url(byte[] bytes) => Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
 
     private string Wrap(string kind, string enc, string alg)
     {
-        var sig = Convert.ToBase64String(SignatureAlgorithm.Ed25519.Sign(_key, Encoding.UTF8.GetBytes(enc)));
+        var context = kind == "LICENSE" ? SigningContext.LicenseFile : SigningContext.MachineFile;
+        var sig = Convert.ToBase64String(_key.Sign(context, Encoding.UTF8.GetBytes(enc)));
         var cert = JsonSerializer.Serialize(new { enc, sig, alg });
         return $"-----BEGIN {kind} FILE-----\n{Convert.ToBase64String(Encoding.UTF8.GetBytes(cert))}\n-----END {kind} FILE-----";
     }

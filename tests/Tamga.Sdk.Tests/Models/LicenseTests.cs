@@ -75,7 +75,7 @@ public class LicenseTests
                 "expiry": "2030-01-01T00:00:00Z",
                 "suspended": false,
                 "protected": true,
-                "scheme": "ED25519_SIGN",
+                "scheme": "ML_DSA_87_SIGN",
                 "encrypted": true,
                 "strict": true,
                 "floating": false,
@@ -100,7 +100,7 @@ public class LicenseTests
         Assert.Equal("EXPIRING", license.Status);
         Assert.False(license.Suspended);
         Assert.True(license.Protected);
-        Assert.Equal("ED25519_SIGN", license.Scheme);
+        Assert.Equal("ML_DSA_87_SIGN", license.Scheme);
         Assert.True(license.Encrypted);
         Assert.True(license.Strict);
         Assert.False(license.Floating);

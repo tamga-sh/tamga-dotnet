@@ -23,25 +23,30 @@ public class SigningKeysClientTests
     /// The response the server actually sends: <c>id</c> is a SIBLING of <c>attributes</c> and
     /// carries the kid, and <c>publicKey</c> is the one camelCase field in the bag.
     /// </summary>
-    private const string TwoKeyResponse = """
+    private static readonly string ActiveKeyB64 = MlDsaVectors.PublicKeyB64;
+    private static readonly string ActiveKid = MlDsaVectors.Kid;
+    private static readonly string RetiredKeyB64 = MlDsaVectors.OtherPublicKeyB64;
+    private static readonly string RetiredKid = Tamga.Sdk.Crypto.MlDsa87.KeyId(MlDsaVectors.OtherPublicKeyB64);
+
+    private static readonly string TwoKeyResponse = $$"""
         {
           "data": [
             {
               "type": "signing-keys",
-              "id": "905f28def18eaac0",
+              "id": "{{ActiveKid}}",
               "attributes": {
-                "algorithm": "ed25519",
-                "publicKey": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+                "algorithm": "ml_dsa_87",
+                "publicKey": "{{ActiveKeyB64}}",
                 "status": "active",
                 "created": "2026-02-01T00:00:00Z"
               }
             },
             {
               "type": "signing-keys",
-              "id": "51643eac9777b63a",
+              "id": "{{RetiredKid}}",
               "attributes": {
-                "algorithm": "ed25519",
-                "publicKey": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+                "algorithm": "ml_dsa_87",
+                "publicKey": "{{RetiredKeyB64}}",
                 "status": "retired",
                 "created": "2026-01-01T00:00:00Z",
                 "retired": "2026-02-01T00:00:00Z"
@@ -78,8 +83,8 @@ public class SigningKeysClientTests
         var keys = await client.ListSigningKeysAsync();
 
         Assert.Equal(2, keys.Count);
-        Assert.Equal("905f28def18eaac0", keys[0].KeyId);
-        Assert.Equal("51643eac9777b63a", keys[1].KeyId);
+        Assert.Equal(ActiveKid, keys[0].KeyId);
+        Assert.Equal(RetiredKid, keys[1].KeyId);
         Assert.All(keys, k => Assert.NotEqual("", k.KeyId));
 
         // Every served id agrees with the id computed locally from its own public key.
@@ -94,8 +99,8 @@ public class SigningKeysClientTests
 
         var keys = await client.ListSigningKeysAsync();
 
-        Assert.Equal("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=", keys[0].PublicKey);
-        Assert.Equal("ed25519", keys[0].Algorithm);
+        Assert.Equal(ActiveKeyB64, keys[0].PublicKey);
+        Assert.Equal("ml_dsa_87", keys[0].Algorithm);
         Assert.Equal("active", keys[0].Status);
         Assert.Equal(DateTimeOffset.Parse("2026-02-01T00:00:00Z"), keys[0].Created);
         Assert.Null(keys[0].Retired);
@@ -126,14 +131,14 @@ public class SigningKeysClientTests
         var set = await client.GetSigningKeySetAsync();
 
         Assert.Equal(2, set.Count);
-        Assert.NotNull(set.Find("51643eac9777b63a"));
-        Assert.NotNull(set.Find("905f28def18eaac0"));
+        Assert.NotNull(set.Find(RetiredKid));
+        Assert.NotNull(set.Find(ActiveKid));
         Assert.Empty(set.InconsistentKeys);
     }
 
     /// <summary>
     /// An account that has never rotated has no rows at all. That is normal, not a failure — the
-    /// table is written only by <c>rotate_ed25519</c>.
+    /// table is written only by key rotation.
     /// </summary>
     [Fact]
     public async Task ListSigningKeysAsync_TreatsAnEmptySetAsNormal()
@@ -176,18 +181,22 @@ public class SigningKeysClientTests
         await Assert.ThrowsAsync<TamgaForbiddenException>(() => client.ListSigningKeysAsync());
     }
 
-    /// <summary>An unknown future algorithm must not fail the decode of the whole key history.</summary>
-    [Fact]
-    public async Task ListSigningKeysAsync_DoesNotFailTheWholeDecodeOnAnUnknownAlgorithm()
+    /// <summary>An unknown or retired algorithm must not fail the decode of the whole key history.</summary>
+    [Theory]
+    [InlineData("ml-dsa-44")]
+    [InlineData("ed25519")]
+    [InlineData("ecdsa_p256")]
+    [InlineData("rsa2048")]
+    public async Task ListSigningKeysAsync_DoesNotFailTheWholeDecodeOnAnUnusableAlgorithm(string algorithm)
     {
         var (client, handler) = NewClient();
-        handler.Enqueue(HttpStatusCode.OK, """
+        handler.Enqueue(HttpStatusCode.OK, $$"""
             {
               "data": [
                 { "type": "signing-keys", "id": "aaaaaaaaaaaaaaaa",
-                  "attributes": { "algorithm": "ml-dsa-44", "publicKey": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", "status": "active", "created": "2026-01-01T00:00:00Z" } },
-                { "type": "signing-keys", "id": "51643eac9777b63a",
-                  "attributes": { "algorithm": "ed25519", "publicKey": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", "status": "active", "created": "2026-01-01T00:00:00Z" } }
+                  "attributes": { "algorithm": "{{algorithm}}", "publicKey": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", "status": "retired", "created": "2026-01-01T00:00:00Z" } },
+                { "type": "signing-keys", "id": "{{ActiveKid}}",
+                  "attributes": { "algorithm": "ml_dsa_87", "publicKey": "{{ActiveKeyB64}}", "status": "active", "created": "2026-01-01T00:00:00Z" } }
               ]
             }
             """);
@@ -196,8 +205,28 @@ public class SigningKeysClientTests
 
         Assert.Equal(2, set.Keys.Count);
         Assert.Equal(1, set.Count);
-        Assert.NotNull(set.Find("51643eac9777b63a"));
+        Assert.NotNull(set.Find(ActiveKid));
         Assert.Null(set.Find("aaaaaaaaaaaaaaaa"));
+    }
+
+    /// <summary>A key row that claims ML-DSA-87 but is not an ML-DSA-87 SPKI is unusable, not trusted.</summary>
+    [Fact]
+    public async Task GetSigningKeySetAsync_DoesNotTrustAnMlDsaRowWhoseKeyIsNotAnMlDsaSpki()
+    {
+        var (client, handler) = NewClient();
+        handler.Enqueue(HttpStatusCode.OK, """
+            {
+              "data": [
+                { "type": "signing-keys", "id": "bbbbbbbbbbbbbbbb",
+                  "attributes": { "algorithm": "ml_dsa_87", "publicKey": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", "status": "active", "created": "2026-01-01T00:00:00Z" } }
+              ]
+            }
+            """);
+
+        var set = await client.GetSigningKeySetAsync();
+
+        Assert.Equal(0, set.Count);
+        Assert.Null(set.FindVerifyingKey(_ => true));
     }
 
     /// <summary>A literal <c>null</c> body deserializes to null and must be reported, not returned as an empty set.</summary>

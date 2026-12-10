@@ -1,19 +1,19 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using NSec.Cryptography;
 using Tamga.Sdk.Checkout;
 using Tamga.Sdk.Crypto;
+using Tamga.Sdk.Tests.Support;
 using Xunit;
 
 namespace Tamga.Sdk.Tests.Checkout;
 
 public class LicenseFileTests
 {
-    private static (byte[] PublicKey, Key PrivateKey) GenerateKeyPair()
+    private static (byte[] PublicKey, MlDsaKey PrivateKey) GenerateKeyPair()
     {
-        var key = Key.Create(SignatureAlgorithm.Ed25519, new KeyCreationParameters { ExportPolicy = KeyExportPolicies.AllowPlaintextExport });
-        return (key.PublicKey.Export(KeyBlobFormat.RawPublicKey), key);
+        var key = new MlDsaKey();
+        return (key.Spki, key);
     }
 
     private static string BuildPayloadJson(Guid licenseId, string key, long? exp = null)
@@ -43,8 +43,7 @@ public class LicenseFileTests
                     ["suspended"] = false,
                 },
             },
-            // Format v2 puts the claims inside the signed bytes. A payload
-            // without them is a v1 file and no longer verifies.
+            // The claims live inside the signed bytes; a payload without them is refused.
             ["meta"] = meta,
         }.ToJsonString();
     }
@@ -56,9 +55,9 @@ public class LicenseFileTests
     }
 
     /// <summary>Builds a syntactically/cryptographically valid .lic PEM exactly as the server would, for round-trip testing.</summary>
-    private static string BuildValidPem(Key privateKey, string enc, string alg)
+    private static string BuildValidPem(MlDsaKey privateKey, string enc, string alg)
     {
-        var sig = Convert.ToBase64String(SignatureAlgorithm.Ed25519.Sign(privateKey, Encoding.UTF8.GetBytes(enc)));
+        var sig = Convert.ToBase64String(privateKey.Sign(SigningContext.LicenseFile, Encoding.UTF8.GetBytes(enc)));
         var certJson = JsonSerializer.Serialize(new { enc, sig, alg });
         return WrapPem(certJson);
     }
@@ -71,7 +70,7 @@ public class LicenseFileTests
         var licenseId = Guid.NewGuid();
         var payloadJson = BuildPayloadJson(licenseId, "LIC-ABC-123");
         var enc = Convert.ToBase64String(Encoding.UTF8.GetBytes(payloadJson));
-        var pem = BuildValidPem(privateKey, enc, "base64+ed25519+v2");
+        var pem = BuildValidPem(privateKey, enc, "base64+ml-dsa-87");
 
         var licenseFile = LicenseFile.Parse(pem);
         Assert.True(licenseFile.Verify(publicKey));
@@ -101,7 +100,7 @@ public class LicenseFileTests
         Buffer.BlockCopy(tag, 0, payload, nonce.Length + ciphertext.Length, tag.Length);
         var enc = Convert.ToBase64String(payload);
 
-        var pem = BuildValidPem(privateKey, enc, "aes-256-gcm+ed25519+v2");
+        var pem = BuildValidPem(privateKey, enc, "aes-256-gcm+ml-dsa-87");
         var licenseFile = LicenseFile.Parse(pem);
         Assert.True(licenseFile.Verify(publicKey));
 
@@ -117,9 +116,9 @@ public class LicenseFileTests
         using var _ = privateKey;
         var payloadJson = BuildPayloadJson(Guid.NewGuid(), "LIC-ABC");
         var enc = Convert.ToBase64String(Encoding.UTF8.GetBytes(payloadJson));
-        var sigBytes = SignatureAlgorithm.Ed25519.Sign(privateKey, Encoding.UTF8.GetBytes(enc));
+        var sigBytes = privateKey.Sign(SigningContext.LicenseFile, Encoding.UTF8.GetBytes(enc));
         sigBytes[0] ^= 0xFF;
-        var certJson = JsonSerializer.Serialize(new { enc, sig = Convert.ToBase64String(sigBytes), alg = "base64+ed25519+v2" });
+        var certJson = JsonSerializer.Serialize(new { enc, sig = Convert.ToBase64String(sigBytes), alg = "base64+ml-dsa-87" });
 
         var licenseFile = LicenseFile.Parse(WrapPem(certJson));
         Assert.False(licenseFile.Verify(publicKey));
@@ -132,11 +131,11 @@ public class LicenseFileTests
         using var _ = privateKey;
         var payloadJson = BuildPayloadJson(Guid.NewGuid(), "LIC-ABC");
         var enc = Convert.ToBase64String(Encoding.UTF8.GetBytes(payloadJson));
-        var sig = Convert.ToBase64String(SignatureAlgorithm.Ed25519.Sign(privateKey, Encoding.UTF8.GetBytes(enc)));
+        var sig = Convert.ToBase64String(privateKey.Sign(SigningContext.LicenseFile, Encoding.UTF8.GetBytes(enc)));
 
         var tamperedPayloadJson = BuildPayloadJson(Guid.NewGuid(), "LIC-XYZ");
         var tamperedEnc = Convert.ToBase64String(Encoding.UTF8.GetBytes(tamperedPayloadJson));
-        var certJson = JsonSerializer.Serialize(new { enc = tamperedEnc, sig, alg = "base64+ed25519+v2" });
+        var certJson = JsonSerializer.Serialize(new { enc = tamperedEnc, sig, alg = "base64+ml-dsa-87" });
 
         var licenseFile = LicenseFile.Parse(WrapPem(certJson));
         Assert.False(licenseFile.Verify(publicKey));
@@ -155,34 +154,44 @@ public class LicenseFileTests
         var payloadBytes = Encoding.UTF8.GetBytes(payloadJson);
         var enc = Convert.ToBase64String(payloadBytes);
 
-        var wrongSignature = SignatureAlgorithm.Ed25519.Sign(privateKey, payloadBytes); // decoded bytes — WRONG
-        var certJson = JsonSerializer.Serialize(new { enc, sig = Convert.ToBase64String(wrongSignature), alg = "base64+ed25519+v2" });
+        var wrongSignature = privateKey.Sign(SigningContext.LicenseFile, payloadBytes); // decoded bytes — WRONG
+        var certJson = JsonSerializer.Serialize(new { enc, sig = Convert.ToBase64String(wrongSignature), alg = "base64+ml-dsa-87" });
 
         var licenseFile = LicenseFile.Parse(WrapPem(certJson));
         Assert.False(licenseFile.Verify(publicKey));
     }
 
     /// <summary>
-    /// D17: the format gate is a property of the file, not of the entry point. Before, a v1 file
-    /// produced UnsupportedAlgorithmException from Verify/VerifyAndDecrypt (alg lacks ed25519),
-    /// UnsupportedAlgorithmException from DecodePayloadJson (no +v2) or OfflineFileFormatException
-    /// from ParsePayload (no meta) depending on which method ran first and which malformation it
-    /// hit first. Now Parse refuses it, before any key exists to verify with.
+    /// The alg gate is a property of the file, not of the entry point: Parse refuses anything but
+    /// the two exact ML-DSA-87 strings, before any key exists to verify with. Every algorithm a
+    /// pre-ML-DSA server issued, and the never-released ECDSA P-384 one, is refused here, never verified and never "upgraded".
     /// </summary>
     [Theory]
-    [InlineData("base64+ed25519")]            // pre-v2
-    [InlineData("aes-256-gcm+ed25519")]       // pre-v2, encrypted
-    [InlineData("rsa-sha256")]                // no grammar at all
-    [InlineData("base64+ed25519+v3")]
-    [InlineData("base64+ed25519+V2")]
-    [InlineData("base64+ed25519+v2junk")]
-    [InlineData("xbase64+ed25519+v2")]
-    [InlineData("rot13+ed25519+v2")]
-    [InlineData("base64+rsa-sha256+v2")]      // right grammar, not Ed25519
-    [InlineData("base64-ed25519-v2")]
+    [InlineData("base64+ed25519+v2")]
+    [InlineData("aes-256-gcm+ed25519+v2")]
+    [InlineData("base64+ed25519")]
+    [InlineData("aes-256-gcm+ed25519")]
+    [InlineData("base64+ecdsa-p256-sha256")]
+    [InlineData("aes-256-gcm+ecdsa-p256-sha256")]
+    [InlineData("base64+ecdsa-p256+v2")]
+    [InlineData("base64+rsa-sha256+v2")]
+    [InlineData("base64+rsa-pss-sha256+v2")]
+    [InlineData("rsa-sha256")]
+    [InlineData("base64+ml-dsa-87+v2")]
+    [InlineData("base64+ml-dsa-87 ")]
+    [InlineData(" base64+ml-dsa-87")]
+    [InlineData("BASE64+ML-DSA-87")]
+    [InlineData("base64+ml-dsa-65")]
+    [InlineData("base64+ecdsa-p384-sha384")]
+    [InlineData("aes-256-gcm+ecdsa-p384-sha384")]
+    [InlineData("base64+ml-dsa-87junk")]
+    [InlineData("xbase64+ml-dsa-87")]
+    [InlineData("rot13+ml-dsa-87")]
+    [InlineData("base64+mldsa87")]
+    [InlineData("base64-ml-dsa-87")]
     [InlineData("base64")]
     [InlineData("")]
-    public void Parse_RefusesAnAlgThatIsNotEd25519FormatV2_BeforeAnySignatureWork(string alg)
+    public void Parse_RefusesAnAlgThatIsNotExactlyAnMlDsa87Value_BeforeAnySignatureWork(string alg)
     {
         var (_, privateKey) = GenerateKeyPair();
         using var _ = privateKey;
@@ -194,8 +203,8 @@ public class LicenseFileTests
     }
 
     [Theory]
-    [InlineData("base64+ed25519+v2")]
-    [InlineData("aes-256-gcm+ed25519+v2")]
+    [InlineData("base64+ml-dsa-87")]
+    [InlineData("aes-256-gcm+ml-dsa-87")]
     public void Parse_AcceptsExactlyTheTwoAlgsTheServerEmits(string alg)
     {
         var (_, privateKey) = GenerateKeyPair();
@@ -231,8 +240,8 @@ public class LicenseFileTests
 
     [Theory]
     [InlineData("{\"enc\":\"AAAA\",\"sig\":\"AAAA\",\"alg\":null}")]
-    [InlineData("{\"enc\":null,\"sig\":\"AAAA\",\"alg\":\"base64+ed25519+v2\"}")]
-    [InlineData("{\"enc\":\"AAAA\",\"sig\":null,\"alg\":\"base64+ed25519+v2\"}")]
+    [InlineData("{\"enc\":null,\"sig\":\"AAAA\",\"alg\":\"base64+ml-dsa-87\"}")]
+    [InlineData("{\"enc\":\"AAAA\",\"sig\":null,\"alg\":\"base64+ml-dsa-87\"}")]
     public void Parse_Throws_OfflineFileFormatException_NotNullReferenceException_OnNullCertificateField(string certJson)
     {
         // An explicit JSON null binds into a non-nullable string on net8.0 (System.Text.Json does
@@ -250,7 +259,7 @@ public class LicenseFileTests
         var (publicKey, privateKey) = GenerateKeyPair();
         using var _ = privateKey;
         var enc = Convert.ToBase64String(Encoding.UTF8.GetBytes(payloadJson));
-        var file = LicenseFile.Parse(BuildValidPem(privateKey, enc, "base64+ed25519+v2"));
+        var file = LicenseFile.Parse(BuildValidPem(privateKey, enc, "base64+ml-dsa-87"));
 
         var ex = Record.Exception(() => file.VerifyAndDecrypt(publicKey, "unused-for-plain-files"));
 
@@ -263,9 +272,9 @@ public class LicenseFileTests
         var (publicKey, privateKey) = GenerateKeyPair();
         using var _ = privateKey;
         var enc = Convert.ToBase64String(Encoding.UTF8.GetBytes(BuildPayloadJson(Guid.NewGuid(), "LIC-ABC")));
-        var sigBytes = SignatureAlgorithm.Ed25519.Sign(privateKey, Encoding.UTF8.GetBytes(enc));
+        var sigBytes = privateKey.Sign(SigningContext.LicenseFile, Encoding.UTF8.GetBytes(enc));
         sigBytes[0] ^= 0xFF;
-        var certJson = JsonSerializer.Serialize(new { enc, sig = Convert.ToBase64String(sigBytes), alg = "base64+ed25519+v2" });
+        var certJson = JsonSerializer.Serialize(new { enc, sig = Convert.ToBase64String(sigBytes), alg = "base64+ml-dsa-87" });
 
         var licenseFile = LicenseFile.Parse(WrapPem(certJson));
         Assert.Throws<SignatureVerificationException>(() => licenseFile.VerifyAndDecrypt(publicKey, "unused"));
@@ -286,7 +295,7 @@ public class LicenseFileTests
         Buffer.BlockCopy(ciphertext, 0, payload, nonce.Length, ciphertext.Length);
         Buffer.BlockCopy(tag, 0, payload, nonce.Length + ciphertext.Length, tag.Length);
         var enc = Convert.ToBase64String(payload);
-        var pem = BuildValidPem(privateKey, enc, "aes-256-gcm+ed25519+v2");
+        var pem = BuildValidPem(privateKey, enc, "aes-256-gcm+ml-dsa-87");
 
         var licenseFile = LicenseFile.Parse(pem);
         // A verified signature followed by an AES-GCM failure is the wrong license key, not a
@@ -295,21 +304,21 @@ public class LicenseFileTests
         Assert.IsAssignableFrom<SignatureVerificationException>(ex);
     }
 
-    // ── Format v2: expiry inside the signature ───────────────────────────────
+    // ── Expiry inside the signature ──────────────────────────────────────────
 
     private const long Exp = 1_767_229_200;
 
     [Fact]
     public void AnExpiredFileIsRefusedEvenThoughItsSignatureIsValid()
     {
-        // The whole point of v2. In v1 the requested TTL lived only in the JSON:API envelope
-        // around the certificate, so a 24-hour trial file stayed cryptographically valid forever
-        // and the client — which is the attacker — simply kept the PEM.
+        // The requested TTL lives inside the signed bytes, not only in the JSON:API envelope
+        // around the certificate; otherwise a 24-hour trial file would stay cryptographically
+        // valid forever and the client — which is the attacker — would simply keep the PEM.
         var (publicKey, privateKey) = GenerateKeyPair();
         using var _ = privateKey;
         var enc = Convert.ToBase64String(
             Encoding.UTF8.GetBytes(BuildPayloadJson(Guid.NewGuid(), "K", Exp)));
-        var pem = BuildValidPem(privateKey, enc, "base64+ed25519+v2");
+        var pem = BuildValidPem(privateKey, enc, "base64+ml-dsa-87");
 
         var licenseFile = LicenseFile.Parse(pem);
         var ex = Assert.Throws<LicenseFileExpiredException>(
@@ -324,7 +333,7 @@ public class LicenseFileTests
         using var _ = privateKey;
         var enc = Convert.ToBase64String(
             Encoding.UTF8.GetBytes(BuildPayloadJson(Guid.NewGuid(), "K", Exp)));
-        var pem = BuildValidPem(privateKey, enc, "base64+ed25519+v2");
+        var pem = BuildValidPem(privateKey, enc, "base64+ml-dsa-87");
 
         var (_license, claims) = LicenseFile.Parse(pem).VerifyWithClaims(publicKey, "K", Exp - 3600);
         Assert.Equal(Exp, claims.ExpiresAt);
@@ -340,7 +349,7 @@ public class LicenseFileTests
         var (publicKey, privateKey) = GenerateKeyPair();
         using var _ = privateKey;
         var enc = Convert.ToBase64String(Encoding.UTF8.GetBytes(BuildPayloadJson(Guid.NewGuid(), "K")));
-        var pem = BuildValidPem(privateKey, enc, "base64+ed25519+v2");
+        var pem = BuildValidPem(privateKey, enc, "base64+ml-dsa-87");
 
         var (_license, claims) = LicenseFile.Parse(pem)
             .VerifyWithClaims(publicKey, "K", long.MaxValue / 2);
@@ -348,28 +357,27 @@ public class LicenseFileTests
     }
 
     [Fact]
-    public void AV1AlgIsRefusedOutright_AtParse()
+    public void AnOldEd25519AlgIsRefusedOutright_AtParse()
     {
-        // Accepting both formats would hand back the permanent-file problem: any certificate
-        // issued before v2 could be kept and reused forever. The refusal now lands at Parse, so
-        // a v1 file cannot even reach a verifier — and CheckOutLicenseAsync, which parses the
-        // server's certificate, surfaces it at checkout time.
+        // A file issued by a pre-ML-DSA server can never verify. The refusal lands at Parse, so it
+        // cannot even reach a verifier — and CheckOutLicenseAsync, which parses the server's
+        // certificate, surfaces it at checkout time.
         var (_, privateKey) = GenerateKeyPair();
         using var _ = privateKey;
         var enc = Convert.ToBase64String(Encoding.UTF8.GetBytes(BuildPayloadJson(Guid.NewGuid(), "K")));
-        var pem = BuildValidPem(privateKey, enc, "base64+ed25519");
+        var pem = BuildValidPem(privateKey, enc, "base64+ed25519+v2");
 
         Assert.Throws<UnsupportedAlgorithmException>(() => LicenseFile.Parse(pem));
     }
 
     [Fact]
-    public void AV1PayloadWithoutMetaIsRefused()
+    public void APayloadWithoutMetaIsRefused()
     {
         // Second line behind the alg gate: a file must not reach the expiry check with nothing to
         // check.
         var (publicKey, privateKey) = GenerateKeyPair();
         using var _ = privateKey;
-        var v1Payload = new JsonObject
+        var payloadWithoutMeta = new JsonObject
         {
             ["data"] = new JsonObject
             {
@@ -378,11 +386,11 @@ public class LicenseFileTests
                 ["attributes"] = new JsonObject { ["key"] = "K" },
             },
         }.ToJsonString();
-        var enc = Convert.ToBase64String(Encoding.UTF8.GetBytes(v1Payload));
-        var pem = BuildValidPem(privateKey, enc, "base64+ed25519+v2");
+        var enc = Convert.ToBase64String(Encoding.UTF8.GetBytes(payloadWithoutMeta));
+        var pem = BuildValidPem(privateKey, enc, "base64+ml-dsa-87");
 
         var ex = Assert.Throws<OfflineFileFormatException>(
             () => LicenseFile.Parse(pem).VerifyAndDecrypt(publicKey, "K"));
-        Assert.Contains("pre-v2", ex.Message, StringComparison.Ordinal);
+        Assert.Contains("meta", ex.Message, StringComparison.Ordinal);
     }
 }

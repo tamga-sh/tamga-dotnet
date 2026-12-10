@@ -34,7 +34,7 @@ public class PolicyReadTests
         ["duration"] = 31536000L,
         ["strict"] = true,
         ["floating"] = true,
-        ["scheme"] = "ED25519_SIGN",
+        ["scheme"] = "ML_DSA_87_SIGN",
         ["encrypted"] = true,
         ["use_pool"] = true,
         ["protected"] = true,
@@ -87,7 +87,7 @@ public class PolicyReadTests
         Assert.Equal(31536000L, policy.Duration);
         Assert.True(policy.Strict);
         Assert.True(policy.Floating);
-        Assert.Equal(LicenseScheme.Ed25519Sign, policy.Scheme);
+        Assert.Equal(LicenseScheme.MlDsa87Sign, policy.Scheme);
         Assert.True(policy.Encrypted);
         Assert.True(policy.UsePool);
         Assert.True(policy.Protected);
@@ -382,7 +382,7 @@ public class PolicyReadTests
                     ["expiry"] = "2027-01-02T03:04:05Z",
                     ["suspended"] = false,
                     ["protected"] = true,
-                    ["scheme"] = "ED25519_SIGN",
+                    ["scheme"] = "ML_DSA_87_SIGN",
                     ["encrypted"] = true,
                     ["strict"] = true,
                     ["floating"] = false,
@@ -409,7 +409,7 @@ public class PolicyReadTests
         Assert.NotNull(license.Expiry);
         Assert.False(license.Suspended);
         Assert.True(license.Protected);
-        Assert.Equal("ED25519_SIGN", license.Scheme);
+        Assert.Equal("ML_DSA_87_SIGN", license.Scheme);
         Assert.True(license.Encrypted);
         Assert.True(license.Strict);
         Assert.False(license.Floating);
