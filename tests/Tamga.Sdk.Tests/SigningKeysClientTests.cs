@@ -165,6 +165,33 @@ public class SigningKeysClientTests
         Assert.Contains("malformed", ex.Message, StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>The key list is strict JSON too: a duplicated (or case-variant) key, or a string that is not text, is the typed format error.</summary>
+    [Theory]
+    [InlineData("{\"data\":[],\"data\":[]}", "Signing-key response JSON is malformed: duplicate key 'data'")]
+    [InlineData("{\"data\":[],\"DATA\":[]}", "Signing-key response JSON is malformed: duplicate key 'DATA'")]
+    [InlineData("{\"data\":[],\"x\":\"\\ud800\"}", "Signing-key response JSON is malformed: a string is not valid text")]
+    public async Task ListSigningKeysAsync_RefusesABodyThatIsNotStrictJson(string body, string expectedPrefix)
+    {
+        var (client, handler) = NewClient();
+        handler.Enqueue(HttpStatusCode.OK, body);
+
+        var ex = await Assert.ThrowsAsync<OfflineFileFormatException>(() => client.ListSigningKeysAsync());
+
+        Assert.StartsWith(expectedPrefix, ex.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>An oversized number in a typed field is the SDK's format error, not an escaping runtime exception.</summary>
+    [Fact]
+    public async Task ListSigningKeysAsync_MapsAnOversizedNumber_ToTheFormatError()
+    {
+        var (client, handler) = NewClient();
+        handler.Enqueue(HttpStatusCode.OK, "{\"data\":99999999999999999999999}");
+
+        var ex = await Assert.ThrowsAsync<OfflineFileFormatException>(() => client.ListSigningKeysAsync());
+
+        Assert.StartsWith("Signing-key response JSON is malformed: ", ex.Message, StringComparison.Ordinal);
+    }
+
     /// <summary>
     /// ⚠ The route requires <c>account.read</c>, which <c>Role::LicenseToken</c> does not hold, so
     /// an embedded client authenticating with a license key gets 403 here every time. It must map

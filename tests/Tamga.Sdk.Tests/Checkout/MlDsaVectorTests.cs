@@ -152,7 +152,8 @@ public class MlDsaVectorTests
         var file = LicenseFile.Parse(pem);
 
         Assert.True(file.Verify(MlDsaVectors.PublicKey));
-        Assert.ThrowsAny<Exception>(() => file.VerifyAndDecrypt(MlDsaVectors.PublicKey, LicenceKey, Now));
+        var ex = Assert.Throws<LicenseKeyMismatchException>(() => file.VerifyAndDecrypt(MlDsaVectors.PublicKey, LicenceKey, Now));
+        Assert.StartsWith("License file decryption failed authentication", ex.Message, StringComparison.Ordinal);
     }
 
     // ── Machine files ────────────────────────────────────────────────────────

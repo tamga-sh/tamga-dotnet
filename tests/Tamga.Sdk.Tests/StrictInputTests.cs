@@ -197,4 +197,101 @@ public class StrictInputTests
         Assert.ThrowsAny<System.Text.Json.JsonException>(() => StrictJson.Validate("{\"a\":1} {\"b\":2}"u8)); // the reader raises an internal JsonException subtype
         Assert.NotNull(JsonNode.Parse("{}"));
     }
+    // ── Security review follow-ups ───────────────────────────────────────
+
+    /// <summary>Properties bind case-insensitively, so two keys that differ only in case are one duplicate.</summary>
+    [Fact]
+    public void StrictJson_RejectsKeysThatDifferOnlyInCase_AtAnyDepth()
+    {
+        var top = Assert.Throws<System.Text.Json.JsonException>(() => StrictJson.Validate("{\"valid\":true,\"Valid\":false}"u8));
+        Assert.Equal("duplicate key 'Valid'", top.Message);
+
+        var nested = Assert.Throws<System.Text.Json.JsonException>(() => StrictJson.Validate("{\"meta\":[{\"ts\":1,\"TS\":2}]}"u8));
+        Assert.Equal("duplicate key 'TS'", nested.Message);
+    }
+
+    /// <summary>A string that cannot be read as text is the gate's own <see cref="System.Text.Json.JsonException"/>, never an escaping <see cref="InvalidOperationException"/>.</summary>
+    [Theory]
+    [InlineData("{\"a\":\"\\ud800\"}")]
+    [InlineData("{\"\\udc00\":1}")]
+    public void StrictJson_RejectsALoneSurrogateEscape_AsAJsonException(string json)
+    {
+        var ex = Assert.Throws<System.Text.Json.JsonException>(() => StrictJson.Validate(System.Text.Encoding.UTF8.GetBytes(json)));
+
+        Assert.StartsWith("a string is not valid text", ex.Message, StringComparison.Ordinal);
+        Assert.IsType<InvalidOperationException>(ex.InnerException);
+    }
+
+    [Fact]
+    public void StrictJson_RejectsInvalidUtf8_AsAJsonException()
+    {
+        byte[] json = [.. "{\"a\":\""u8, 0xC3, 0x28, .. "\"}"u8];
+
+        Assert.ThrowsAny<System.Text.Json.JsonException>(() => StrictJson.Validate(json));
+    }
+
+    [Theory]
+    [InlineData("LICENSE")]
+    [InlineData("MACHINE")]
+    public void ASignedFilePayloadWithACaseVariantDuplicate_IsAFormatError(string kind)
+    {
+        using var b = new OfflineFileBuilder();
+        var json = PayloadJson(b, kind).Replace("\"jti\":", "\"JTI\":\"first\",\"jti\":", StringComparison.Ordinal);
+        var pem = b.PlainPemFromJson(kind, json);
+
+        var ex = Assert.Throws<OfflineFileFormatException>(() => Verify(b, kind, pem));
+
+        Assert.Equal($"{Kind(kind)} file payload JSON is malformed: duplicate key 'jti'", ex.Message);
+    }
+
+    [Theory]
+    [InlineData("{\"v\":3,\"V\":3}", "Offline proof payload is not strict JSON: duplicate key 'V'")]
+    [InlineData("{\"v\":3,\"kid\":\"\\ud800\"}", "Offline proof payload is not strict JSON: a string is not valid text")]
+    public void ASignedProofPayload_WithACaseVariantDuplicateOrALoneSurrogate_IsAFormatError(string payload, string expectedPrefix)
+    {
+        using var b = new OfflineFileBuilder();
+
+        var ex = Assert.Throws<OfflineFileFormatException>(() =>
+            ProofV3Verifier.Verify(b.ProofFromJson(payload), b.KeySet, Expected, ProofMaxAge.Unlimited, new FixedClock(Now)));
+
+        Assert.StartsWith(expectedPrefix, ex.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>A malformed signature segment gets the same verdict as one no key verifies.</summary>
+    [Theory]
+    [InlineData("AAAA")]
+    [InlineData("not+base64url")]
+    [InlineData("padded==")]
+    public void AProofWithAMalformedSignatureSegment_IsTheNoKeyVerifiedVerdict(string signatureSegment)
+    {
+        using var b = new OfflineFileBuilder();
+        var genuine = b.ProofFromJson(ProofPayload());
+        var proof = genuine[..(genuine.LastIndexOf('.') + 1)] + signatureSegment;
+
+        var ex = Assert.Throws<SignatureVerificationException>(() =>
+            ProofV3Verifier.Verify(proof, b.KeySet, Expected, ProofMaxAge.Unlimited, new FixedClock(Now)));
+
+        Checkout.SigningKeyRotationTests.AssertNoKeyVerified(ex, "Offline proof", [b.Kid], notMentioned: "4627");
+    }
+
+    /// <summary>A signature one byte short or long is the same verdict, not a separate length error.</summary>
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(1)]
+    public void AProofSignatureOfTheWrongLength_IsTheNoKeyVerifiedVerdict(int delta)
+    {
+        using var b = new OfflineFileBuilder();
+        var genuine = b.ProofFromJson(ProofPayload());
+        var dot = genuine.LastIndexOf('.');
+        var signature = Convert.FromBase64String(PadBase64(genuine[(dot + 1)..].Replace('-', '+').Replace('_', '/')));
+        byte[] reshaped = delta < 0 ? signature[..^1] : [.. signature, 0];
+        var proof = genuine[..(dot + 1)] + Convert.ToBase64String(reshaped).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+
+        var ex = Assert.Throws<SignatureVerificationException>(() =>
+            ProofV3Verifier.Verify(proof, b.KeySet, Expected, ProofMaxAge.Unlimited, new FixedClock(Now)));
+
+        Checkout.SigningKeyRotationTests.AssertNoKeyVerified(ex, "Offline proof", [b.Kid], notMentioned: "4627");
+    }
+
+    private static string PadBase64(string value) => value.PadRight(value.Length + ((4 - (value.Length % 4)) % 4), '=');
 }
