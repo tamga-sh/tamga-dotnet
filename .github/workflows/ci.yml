@@ -105,11 +105,11 @@ jobs:
 
       # Binary API compatibility of the package against the last release, once (the packed assembly is the
       # same on every OS). EnablePackageValidation fails the step on any removed or changed public API.
-      - name: Package validation against 2.3.1
+      - name: Package validation against 2.5.0
         if: matrix.os == 'ubuntu-latest'
         run: >
           dotnet pack src/Tamga.Sdk/Tamga.Sdk.csproj -c Release -o ./artifacts
-          /p:EnablePackageValidation=true /p:PackageValidationBaselineVersion=2.3.1
+          /p:EnablePackageValidation=true /p:PackageValidationBaselineVersion=2.5.0
 
   # Trimming / Native AOT publish check for ONE target (ubuntu, net10.0, linux-x64). It publishes the
   # HardwareFingerprint example with PublishAot and TreatWarningsAsErrors, so a trim or AOT warning in
