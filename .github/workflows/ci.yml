@@ -22,8 +22,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # AesGcm and Ed25519 (via NSec.Cryptography/libsodium) are
-        # OS-crypto-backend-sensitive — see CLAUDE.md "Cryptography
+        # AesGcm is OS-crypto-backend-sensitive and ML-DSA-87 comes from
+        # BouncyCastle.Cryptography (managed) — see CLAUDE.md "Cryptography
         # Backend". Every crypto-touching test must pass identically on
         # all three OSes before a PR touching Crypto/ or Checkout/ merges.
         os: [ubuntu-latest, macos-latest, windows-latest]
@@ -61,7 +61,7 @@ jobs:
       # on both with coverlet.msbuild is flaky: one leg intermittently reports 0% line coverage
       # while every test is green (seen once on windows-latest, failing the 80% gate; reproduced
       # locally in about every other back-to-back pair of covered legs). Library and test code are
-      # identical across TFMs (only the NSec version differs), so one covered leg gates the same
+      # identical across TFMs, so one covered leg gates the same
       # lines; the other leg still has to pass every test.
       # This is coverlet.msbuild (/p:CollectCoverage=true), NOT the VSTest "XPlat Code Coverage"
       # collector — do not add that back without updating the codecov path below.
