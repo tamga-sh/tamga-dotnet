@@ -95,9 +95,10 @@ semantically equivalent) payload.
   held kids; nothing is decoded, decrypted or parsed to label it. A fetched
   key whose served id differs from the kid computed from its public key is
   never used.
-- **Strict JSON and fail-closed time inputs.** Files, proofs and signed
-  responses refuse duplicated keys, `NaN`/`Infinity` and trailing data, and
-  map out-of-range numbers to the SDK's own format error. A pre-epoch clock
+- **Strict JSON and fail-closed time inputs.** Files, proofs, signed
+  responses and the signing-key list refuse duplicated keys (case-insensitive),
+  `NaN`/`Infinity`, strings that are not valid text and trailing data, and map
+  out-of-range numbers and unreadable text to the SDK's own typed error. A pre-epoch clock
   and `default(ProofMaxAge)` fail closed; only `ProofMaxAge.Unlimited`
   disables the proof age check.
 - **HTTP 429 is handled client-side.**

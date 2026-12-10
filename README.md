@@ -665,9 +665,11 @@ server's `> 0 && <= 31536000` range check
   byte of `enc`. When none verifies, nothing in `enc` is decoded at all: the
   error is `SignatureVerificationException` naming the kids the set holds.
 - **Inputs are parsed strictly.** File certificates and payloads, offline
-  proof payloads and the signed response envelope and body refuse duplicated
-  keys, `NaN`/`Infinity` and trailing data; an out-of-range number is the
-  SDK's own format error. A clock before the Unix epoch fails closed, and
+  proof payloads, the signed response envelope and body, and the signing-key
+  list refuse duplicated keys (compared case-insensitively, because properties
+  bind case-insensitively), `NaN`/`Infinity`, strings that are not valid text
+  and trailing data; an out-of-range number or unreadable text is the SDK's own
+  typed error, never a runtime exception. A clock before the Unix epoch fails closed, and
   `default(ProofMaxAge)` is refused: only `ProofMaxAge.Unlimited` turns the
   proof age check off.
 - **`alg` is matched exactly, never sniffed.** Both file formats accept only
