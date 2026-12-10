@@ -9,7 +9,7 @@ public sealed partial class TamgaClient
     // ---------------------------------------------------------------
     // §N Signing keys (key rotation)
     //
-    // An account keeps every Ed25519 key it has ever signed with, and an offline file names the
+    // An account keeps every ML-DSA-87 key it has ever signed with, and an offline file names the
     // one that signed it in its `kid` claim. Without that set, a file signed before a rotation is
     // indistinguishable from a forgery — see SigningKeySet.
     //
@@ -66,8 +66,9 @@ public sealed partial class TamgaClient
     /// verification works either way.
     /// </para>
     /// <para>
-    /// <c>algorithm</c> is <c>ed25519</c> on every row today: the table's <c>CHECK</c> also admits
-    /// <c>rsa2048</c> and <c>ecdsa_p256</c>, but nothing writes them.
+    /// <c>algorithm</c> is <c>ml_dsa_87</c> on every row the server publishes, and <c>publicKey</c> is
+    /// the base64 of the 2614-byte ML-DSA-87 SubjectPublicKeyInfo DER. Keys retired by the ML-DSA-87 migration
+    /// are kept in the history but are never usable for verification (<see cref="SigningKeySet.UsableKeys"/>).
     /// </para>
     /// </remarks>
     /// <exception cref="TamgaForbiddenException"><c>403 FORBIDDEN</c> — the credential lacks <c>account.read</c>; a license key always does. Pin keys instead.</exception>

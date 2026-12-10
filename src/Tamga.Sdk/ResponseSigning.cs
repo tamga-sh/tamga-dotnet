@@ -1,4 +1,3 @@
-using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -11,43 +10,60 @@ namespace Tamga.Sdk;
 /// <summary>
 /// Opt-in verification of signed validation responses. When configured, every validation call
 /// (validate-key, validate-by-id and quick-validate) sends <c>Tamga-Accept-Signature</c> with a
-/// fresh nonce and verifies the answer: <c>Content-Digest</c>, <c>Signature-Input</c>,
-/// <c>Signature</c> (RFC 9421 subset, Ed25519). A forged "valid" answer from a man-in-the-middle
-/// or a rogue host then fails with <see cref="ResponseSignatureInvalidException"/>.
+/// fresh nonce, and a <c>2xx</c> answer must be the body envelope
+/// <c>{"meta":{"signed":{"body","content_digest","signature_input","signature"}}}</c>: an RFC 9421
+/// subset signed with ML-DSA-87 under the FIPS 204 context string <c>tamga/validation-response/v1</c>,
+/// with a SHA-512 <c>content_digest</c>. The SDK verifies it and hands the caller the decoded original
+/// body. A forged "valid" answer from a man-in-the-middle or a rogue host fails with
+/// <see cref="ResponseSignatureInvalidException"/>.
 /// </summary>
 /// <param name="KeySet">
 /// The trust anchor: keys compiled into the application. An application installed on a customer's
 /// machine must never merge keys fetched at runtime into it — see <see cref="TamgaClient.GetSigningKeySetAsync"/>.
+/// The response is verified with the key whose <c>kid</c> equals the signature's <c>keyid</c> only,
+/// and only when that key is <see cref="Models.SigningKey.IsLive">live</see>: a retired key, or a
+/// fetched key whose status is not exactly <c>"active"</c>, never verifies a response. Keep retired
+/// keys in the set for files; remove a revoked key from it.
 /// </param>
 /// <param name="Require">
-/// <see langword="true"/> refuses an answer that carries no signature headers
+/// <see langword="true"/> refuses a <c>2xx</c> answer that is not the signed envelope
 /// (<see cref="ResponseSignatureMissingException"/>); <see langword="false"/> passes such an answer
 /// through unverified, which is what a server that predates signing sends. Set it to
-/// <see langword="true"/> for any release that talks to an up-to-date server.
+/// <see langword="true"/> for any release that talks to an up-to-date server. An answer that IS an
+/// envelope is verified strictly either way, and a failure is never downgraded to the unsigned body.
 /// </param>
 public sealed record ResponseSigningOptions(SigningKeySet KeySet, bool Require = false);
 
-/// <summary>Builds the request header and verifies the response triple, per the shared contract.</summary>
+/// <summary>Builds the request header and opens and verifies the signed envelope, per the shared contract.</summary>
 internal static partial class ResponseSignatureVerifier
 {
     internal const string RequestHeader = "Tamga-Accept-Signature";
     private const int NonceBytes = 24;
     private const long MaxSkewSeconds = 60;
 
+    private static readonly string[] EnvelopeMembers = ["body", "content_digest", "signature_input", "signature"];
+
     // Two strict forms, chosen by what the SDK SENT: a request with a body is answered in the
     // 5-component form (it also signs the request-body digest), one without in the 4-component form.
-    // The other form, in either direction, is a downgrade/confusion and is refused.
-    [GeneratedRegex("^sig1=\\(\"@status\" \"content-digest\" \"@method\";req \"@path\";req\\);created=([0-9]{1,12});keyid=\"([0-9a-f]{16})\";alg=\"ed25519\";nonce=\"([A-Za-z0-9_-]{16,64})\"\\z", RegexOptions.CultureInvariant)]
+    // The other form, in either direction, is a downgrade/confusion and is refused. `\z`, not `$`
+    // (which accepts a trailing newline), and `[0-9]`, not `\d` (which matches non-ASCII digits).
+    [GeneratedRegex("^sig1=\\(\"@status\" \"content-digest\" \"@method\";req \"@path\";req\\);created=([0-9]{1,12});keyid=\"([0-9a-f]{16})\";alg=\"ml-dsa-87\";nonce=\"([A-Za-z0-9_-]{16,64})\"\\z", RegexOptions.CultureInvariant)]
     private static partial Regex FourComponentPattern();
 
-    [GeneratedRegex("^sig1=\\(\"@status\" \"content-digest\" \"@method\";req \"@path\";req \"content-digest\";req\\);created=([0-9]{1,12});keyid=\"([0-9a-f]{16})\";alg=\"ed25519\";nonce=\"([A-Za-z0-9_-]{16,64})\"\\z", RegexOptions.CultureInvariant)]
+    [GeneratedRegex("^sig1=\\(\"@status\" \"content-digest\" \"@method\";req \"@path\";req \"content-digest\";req\\);created=([0-9]{1,12});keyid=\"([0-9a-f]{16})\";alg=\"ml-dsa-87\";nonce=\"([A-Za-z0-9_-]{16,64})\"\\z", RegexOptions.CultureInvariant)]
     private static partial Regex FiveComponentPattern();
+
+    [GeneratedRegex("^sig1=:([A-Za-z0-9+/]+={0,2}):\\z", RegexOptions.CultureInvariant)]
+    private static partial Regex SignaturePattern();
+
+    [GeneratedRegex("^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?\\z", RegexOptions.CultureInvariant)]
+    private static partial Regex StrictBase64Pattern();
 
     /// <summary>24 CSPRNG bytes as base64url without padding — 32 characters.</summary>
     internal static string NewNonce() =>
         Convert.ToBase64String(RandomNumberGenerator.GetBytes(NonceBytes)).TrimEnd('=').Replace('+', '-').Replace('/', '_');
 
-    internal static string RequestHeaderValue(string nonce) => $"algorithm=\"ed25519\"; nonce=\"{nonce}\"";
+    internal static string RequestHeaderValue(string nonce) => $"algorithm=\"ml-dsa-87\"; nonce=\"{nonce}\"";
 
     /// <summary>The path the SDK requested, cut at the first <c>/v1/</c> so a path-prefixing reverse proxy still matches.</summary>
     internal static string? SignedPath(Uri requestUri)
@@ -57,121 +73,223 @@ internal static partial class ResponseSignatureVerifier
         return index < 0 ? null : path[index..];
     }
 
-    /// <exception cref="ResponseSignatureInvalidException">Headers are present and any step fails.</exception>
-    /// <exception cref="ResponseSignatureMissingException">No signature headers and <see cref="ResponseSigningOptions.Require"/>.</exception>
-    internal static void Verify(
+    /// <summary>
+    /// Opens and verifies a <c>2xx</c> answer to a request that asked for a signature.
+    /// </summary>
+    /// <returns>
+    /// The decoded original body (the bytes the endpoint would have sent unsigned) when the answer is
+    /// a verified envelope; <see langword="null"/> when it is not an envelope at all and
+    /// <see cref="ResponseSigningOptions.Require"/> is off, in which case the caller keeps the body as
+    /// received.
+    /// </returns>
+    /// <exception cref="ResponseSignatureInvalidException">The answer is an envelope and any step fails.</exception>
+    /// <exception cref="ResponseSignatureMissingException">The answer is not an envelope and <see cref="ResponseSigningOptions.Require"/> is on.</exception>
+    internal static byte[]? Verify(
         ResponseSigningOptions options,
         string method,
         Uri requestUri,
         string nonce,
         byte[]? requestBody,
-        HttpResponseMessage response,
-        byte[] body)
+        int status,
+        byte[] wireBody)
     {
-        var digestHeader = Header(response, "Content-Digest");
-        var inputHeader = Header(response, "Signature-Input");
-        var signatureHeader = Header(response, "Signature");
-
-        if (digestHeader is null && inputHeader is null && signatureHeader is null)
+        var envelope = OpenEnvelope(wireBody);
+        if (envelope is null)
         {
             if (options.Require)
             {
                 throw new ResponseSignatureMissingException();
             }
 
-            return;
+            return null;
         }
 
-        if (digestHeader is null || inputHeader is null || signatureHeader is null)
-        {
-            throw new ResponseSignatureInvalidException("a signature header is missing");
-        }
+        var (body, contentDigest, signatureInput, signatureValue) = envelope.Value;
 
-        // 1. Form, by what we sent. "Sent a body" means a non-empty one.
+        // 2. Form, by what we sent. "Sent a body" means a non-empty one.
         var sentBody = requestBody is { Length: > 0 };
-        var match = (sentBody ? FiveComponentPattern() : FourComponentPattern()).Match(inputHeader);
+        var match = (sentBody ? FiveComponentPattern() : FourComponentPattern()).Match(signatureInput);
         if (!match.Success)
         {
             throw new ResponseSignatureInvalidException(sentBody
-                ? "Signature-Input is not the 5-component form a request with a body requires"
-                : "Signature-Input is not the 4-component form a request without a body requires");
+                ? "signature_input is not the 5-component form a request with a body requires"
+                : "signature_input is not the 4-component form a request without a body requires");
         }
 
         var created = long.Parse(match.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
         var keyId = match.Groups[2].Value;
 
+        // 3. Nonce.
         if (!string.Equals(match.Groups[3].Value, nonce, StringComparison.Ordinal))
         {
             throw new ResponseSignatureInvalidException("nonce mismatch");
         }
 
-        var expectedDigest = "sha-256=:" + Convert.ToBase64String(SHA256.HashData(body)) + ":";
-        if (!string.Equals(digestHeader, expectedDigest, StringComparison.Ordinal))
+        // 4. Digest of the decoded body.
+        if (!string.Equals(contentDigest, Sha512Digest(body), StringComparison.Ordinal))
         {
-            throw new ResponseSignatureInvalidException("content-digest mismatch");
+            throw new ResponseSignatureInvalidException("content_digest mismatch");
         }
 
+        // 5. Signature base, built from OUR request only. The request digest is recomputed from the
+        // exact bytes sent and is never read from the response.
         var path = SignedPath(requestUri) ?? throw new ResponseSignatureInvalidException("the requested path has no /v1/ segment");
-        var signature = TryDecodeSignature(signatureHeader)
-            ?? throw new ResponseSignatureInvalidException("Signature is not sig1=:<base64>: of 64 bytes");
-
-        // Built from OUR request only. The request digest is recomputed from the exact bytes sent
-        // and is never read from any response header.
-        var signatureParams = inputHeader["sig1=".Length..];
         var lines = new List<string>(6)
         {
-            $"\"@status\": {(int)response.StatusCode}",
-            $"\"content-digest\": {digestHeader}",
+            $"\"@status\": {status}",
+            $"\"content-digest\": {contentDigest}",
             $"\"@method\";req: {method.ToUpperInvariant()}",
             $"\"@path\";req: {path}",
         };
         if (sentBody)
         {
-            lines.Add($"\"content-digest\";req: sha-256=:{Convert.ToBase64String(SHA256.HashData(requestBody!))}:");
+            lines.Add($"\"content-digest\";req: {Sha512Digest(requestBody!)}");
         }
 
-        lines.Add($"\"@signature-params\": {signatureParams}");
+        lines.Add($"\"@signature-params\": {signatureInput["sig1=".Length..]}");
         var message = Encoding.UTF8.GetBytes(string.Join('\n', lines));
 
-        if (!VerifyWithKeySet(options.KeySet, keyId, message, signature))
+        // 6. Exactly 4627 bytes, verified with the keyid-named key ONLY, and only when that key is
+        // live (status exactly "active", no retired value): a response is signed by the active key
+        // when it is served, while files keep retired keys in the set. Trying every key, or a retired
+        // one, would let a verdict signed by an old (or leaked) key pass, and step 7 does not consult
+        // the local clock, so it would pass forever.
+        var signature = TryDecodeSignature(signatureValue)
+            ?? throw new ResponseSignatureInvalidException($"signature is not sig1=:<base64>: of {MlDsa87.SignatureLength} bytes");
+        if (options.KeySet.Find(keyId) is not { } key || !key.TryGetPublicKeyBytes(out var publicKey))
         {
-            throw new ResponseSignatureInvalidException("signature does not verify against the configured key set");
+            throw new ResponseSignatureInvalidException($"the configured key set holds no key with kid '{keyId}'");
         }
 
-        // `created` is covered by the signature and `meta.ts` by the digest, so the local clock is
+        if (!key.IsLive)
+        {
+            throw new ResponseSignatureInvalidException($"the key with kid '{keyId}' is not live (its status must be exactly 'active' with no retired value)");
+        }
+
+        if (!MlDsa87.Verify(publicKey, SigningContext.ValidationResponse, message, signature))
+        {
+            throw new ResponseSignatureInvalidException("signature does not verify");
+        }
+
+        // The verified body is what the caller deserializes; it must read one way only.
+        try
+        {
+            StrictJson.Validate(body);
+        }
+        catch (JsonException ex)
+        {
+            throw new ResponseSignatureInvalidException($"the signed body is not strict JSON ({ex.Message})");
+        }
+
+        // 7. `created` is covered by the signature and `ts` by the digest, so the local clock is
         // deliberately not consulted: a wound-back clock can neither mask nor cause a failure here.
         if (!TryReadTimestamp(body, out var ts) || Math.Abs(created - ts) > MaxSkewSeconds)
         {
-            throw new ResponseSignatureInvalidException("|created - meta.ts| exceeds 60 s or meta.ts is unreadable");
+            throw new ResponseSignatureInvalidException("|created - ts| exceeds 60 s or ts is unreadable");
         }
+
+        return body;
     }
 
-    private static bool VerifyWithKeySet(SigningKeySet keySet, string keyId, byte[] message, byte[] signature)
+    /// <summary>
+    /// Step 1. <see langword="null"/> when the body carries no <c>meta.signed</c> member at all (an
+    /// unsigned answer). Anything that does carry one must be exactly the envelope — four strings, no
+    /// other member at any level, no duplicated key — or the answer is refused, so a relay cannot add
+    /// an unsigned <c>data</c> or <c>meta.valid</c> beside a genuine envelope.
+    /// </summary>
+    private static (byte[] Body, string ContentDigest, string SignatureInput, string Signature)? OpenEnvelope(byte[] wireBody)
     {
-        // The kid-named key first, then every other usable key — a rotation can leave the named key
-        // out of an older embedded set while a retained one still verifies.
-        if (keySet.Find(keyId) is { } named
-            && named.TryGetPublicKeyBytes(out var namedBytes)
-            && Ed25519.Verify(namedBytes, message, signature))
+        JsonDocument document;
+        try
         {
-            return true;
+            document = JsonDocument.Parse(wireBody);
+        }
+        catch (JsonException)
+        {
+            return null;
         }
 
-        return keySet.FindVerifyingKey(publicKey => Ed25519.Verify(publicKey, message, signature)) is not null;
+        using (document)
+        {
+            var root = document.RootElement;
+            if (!CarriesSignedMember(root))
+            {
+                return null;
+            }
+
+            if (!HasExactlyMembers(root, "meta")
+                || root.GetProperty("meta") is not { ValueKind: JsonValueKind.Object } meta
+                || !HasExactlyMembers(meta, "signed")
+                || meta.GetProperty("signed") is not { ValueKind: JsonValueKind.Object } signed
+                || !HasExactlyMembers(signed, EnvelopeMembers))
+            {
+                throw new ResponseSignatureInvalidException("the body is not exactly the meta.signed envelope");
+            }
+
+            var values = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var property in signed.EnumerateObject())
+            {
+                if (property.Value.ValueKind != JsonValueKind.String)
+                {
+                    throw new ResponseSignatureInvalidException($"envelope member '{property.Name}' is not a string");
+                }
+
+                values[property.Name] = property.Value.GetString()!;
+            }
+
+            var bodyBase64 = values["body"];
+            if (!StrictBase64Pattern().IsMatch(bodyBase64))
+            {
+                throw new ResponseSignatureInvalidException("envelope body is not padded standard base64");
+            }
+
+            return (Convert.FromBase64String(bodyBase64), values["content_digest"], values["signature_input"], values["signature"]);
+        }
     }
 
-    private static byte[]? TryDecodeSignature(string header)
+    /// <summary>
+    /// Whether any <c>meta</c> member of the root (a duplicated one included) is an object with a
+    /// <c>signed</c> member. <see cref="JsonElement.TryGetProperty(string, out JsonElement)"/> sees
+    /// only one of two duplicated keys, so it cannot answer this.
+    /// </summary>
+    private static bool CarriesSignedMember(JsonElement root) =>
+        root.ValueKind == JsonValueKind.Object
+        && root.EnumerateObject().Any(p => p.NameEquals("meta")
+            && p.Value.ValueKind == JsonValueKind.Object
+            && p.Value.EnumerateObject().Any(m => m.NameEquals("signed")));
+
+    /// <summary>
+    /// Whether <paramref name="element"/> has exactly the named members, each once.
+    /// <see cref="JsonElement.EnumerateObject"/> yields a duplicated key twice, which this counts.
+    /// </summary>
+    private static bool HasExactlyMembers(JsonElement element, params string[] names)
     {
-        const string prefix = "sig1=:";
-        if (!header.StartsWith(prefix, StringComparison.Ordinal) || !header.EndsWith(':'))
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var property in element.EnumerateObject())
+        {
+            if (Array.IndexOf(names, property.Name) < 0 || !seen.Add(property.Name))
+            {
+                return false;
+            }
+        }
+
+        return seen.Count == names.Length;
+    }
+
+    private static string Sha512Digest(byte[] bytes) => "sha-512=:" + Convert.ToBase64String(SHA512.HashData(bytes)) + ":";
+
+    private static byte[]? TryDecodeSignature(string value)
+    {
+        var match = SignaturePattern().Match(value);
+        if (!match.Success)
         {
             return null;
         }
 
         try
         {
-            var bytes = Convert.FromBase64String(header[prefix.Length..^1]);
-            return bytes.Length == 64 ? bytes : null;
+            var bytes = Convert.FromBase64String(match.Groups[1].Value);
+            return bytes.Length == MlDsa87.SignatureLength ? bytes : null;
         }
         catch (FormatException)
         {
@@ -191,15 +309,14 @@ internal static partial class ResponseSignatureVerifier
                 return false;
             }
 
-            // Validate answers carry `meta.ts`; the flat quick-validate answer carries a top-level `ts`.
-            var holder = root.TryGetProperty("meta", out var meta) && meta.ValueKind == JsonValueKind.Object ? meta : root;
-            if (holder.TryGetProperty("ts", out var ts)
-                && ts.ValueKind == JsonValueKind.String
-                && ts.TryGetDateTimeOffset(out var parsed))
+            // Validate answers carry `meta.ts`; the flat quick-validate answer a top-level `ts`. Same
+            // lookup order as the server: `meta.ts` first, then `ts`.
+            if (TryReadTs(root.TryGetProperty("meta", out var meta) && meta.ValueKind == JsonValueKind.Object ? meta : default, out unixSeconds))
             {
-                unixSeconds = parsed.ToUnixTimeSeconds();
                 return true;
             }
+
+            return TryReadTs(root, out unixSeconds);
         }
         catch (JsonException)
         {
@@ -209,13 +326,18 @@ internal static partial class ResponseSignatureVerifier
         return false;
     }
 
-    private static string? Header(HttpResponseMessage response, string name)
+    private static bool TryReadTs(JsonElement holder, out long unixSeconds)
     {
-        if (response.Headers.TryGetValues(name, out var values) || response.Content.Headers.TryGetValues(name, out values))
+        unixSeconds = 0;
+        if (holder.ValueKind == JsonValueKind.Object
+            && holder.TryGetProperty("ts", out var ts)
+            && ts.ValueKind == JsonValueKind.String
+            && ts.TryGetDateTimeOffset(out var parsed))
         {
-            return values.FirstOrDefault();
+            unixSeconds = parsed.ToUnixTimeSeconds();
+            return true;
         }
 
-        return null;
+        return false;
     }
 }

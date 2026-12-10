@@ -124,12 +124,12 @@ public sealed class ResponseSignatureInvalidException : OfflineVerificationExcep
         : base("RESPONSE_SIGNATURE_INVALID", $"Response signature verification failed: {reason}.") { }
 }
 
-/// <summary><c>RESPONSE_SIGNATURE_MISSING</c> — a signed response was required and the server sent no signature headers.</summary>
+/// <summary><c>RESPONSE_SIGNATURE_MISSING</c> — a signed response was required and the server answered without the <c>meta.signed</c> envelope.</summary>
 public sealed class ResponseSignatureMissingException : OfflineVerificationException
 {
     /// <summary>Constructs the exception.</summary>
     public ResponseSignatureMissingException()
-        : base("RESPONSE_SIGNATURE_MISSING", "A signed response was required, but the server sent no signature headers.") { }
+        : base("RESPONSE_SIGNATURE_MISSING", "A signed response was required, but the server answered without the meta.signed envelope.") { }
 }
 
 /// <summary><c>PROOF_TOO_OLD</c> — an offline proof is older than the caller's <c>maxAge</c>.</summary>

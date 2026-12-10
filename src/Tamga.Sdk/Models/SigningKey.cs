@@ -22,11 +22,11 @@ namespace Tamga.Sdk.Models;
 /// </remarks>
 public sealed record SigningKeyAttributes
 {
-    /// <summary>The signing algorithm — <c>ed25519</c> on every row the server writes today.</summary>
+    /// <summary>The signing algorithm — <c>ml_dsa_87</c> on every row the server publishes.</summary>
     [JsonPropertyName("algorithm")]
     public string? Algorithm { get; init; }
 
-    /// <summary>The public key, standard base64 of the raw key bytes. Note the camelCase wire name.</summary>
+    /// <summary>The public key, standard base64 of the 2614-byte ML-DSA-87 SubjectPublicKeyInfo DER. Note the camelCase wire name.</summary>
     [JsonPropertyName("publicKey")]
     public string? PublicKey { get; init; }
 
@@ -117,23 +117,14 @@ public sealed record SigningKeyListDocument
 /// <para>
 /// <b>A key set does not have to come from the network</b>, and for most embedded clients it
 /// cannot: see the permission note on <c>TamgaClient.ListSigningKeysAsync</c>. Build keys with
-/// <see cref="FromEd25519PublicKey"/> to pin them at build time, and verification works with no
+/// <see cref="FromMlDsa87PublicKey"/> to pin them at build time, and verification works with no
 /// network at all.
 /// </para>
 /// </remarks>
 public sealed record SigningKey
 {
-    /// <summary>
-    /// The <c>algorithm</c> value the server writes for every published key today.
-    /// </summary>
-    /// <remarks>
-    /// The table's <c>CHECK</c> also permits <c>rsa2048</c> and <c>ecdsa_p256</c>, but
-    /// <c>rotate_ed25519</c> is the only code path that writes a row and it hardcodes
-    /// <c>'ed25519'</c> in both of its <c>INSERT</c>s (<c>signing_keys.rs:95-99,150-154</c>). So the
-    /// published set is Ed25519-only in practice, and key selection filters on this value rather
-    /// than assuming it.
-    /// </remarks>
-    public const string Ed25519Algorithm = "ed25519";
+    /// <summary>The <c>algorithm</c> value the server publishes for every key: ML-DSA-87 (FIPS 204).</summary>
+    public const string MlDsa87Algorithm = "ml_dsa_87";
 
     /// <summary>Wire <c>status</c> for the key currently signing new files. At most one per algorithm.</summary>
     public const string ActiveStatus = "active";
@@ -141,8 +132,8 @@ public sealed record SigningKey
     /// <summary>Wire <c>status</c> for a key kept for verification only.</summary>
     public const string RetiredStatus = "retired";
 
-    /// <summary>The raw Ed25519 public key length, in bytes.</summary>
-    public const int Ed25519PublicKeyLength = 32;
+    /// <summary>The length of an ML-DSA-87 public key's SubjectPublicKeyInfo DER, in bytes.</summary>
+    public const int MlDsa87PublicKeyLength = MlDsa87.SpkiLength;
 
     /// <summary>
     /// The key's id — the JSON:API resource <c>id</c>, and the value an offline file's <c>kid</c>
@@ -151,33 +142,33 @@ public sealed record SigningKey
     /// <remarks>
     /// Taken from the served <c>id</c>, not computed, on anything that came off the wire. The
     /// server derives it from <see cref="PublicKey"/> by the rule
-    /// <see cref="Ed25519.KeyId(string)"/> implements, so it is checkable rather than merely
+    /// <see cref="MlDsa87.KeyId(string)"/> implements, so it is checkable rather than merely
     /// trusted — see <see cref="KeyIdIsSelfConsistent"/>.
     /// </remarks>
     public required string KeyId { get; init; }
 
-    /// <summary>The signing algorithm, e.g. <see cref="Ed25519Algorithm"/>.</summary>
-    public string Algorithm { get; init; } = Ed25519Algorithm;
+    /// <summary>The signing algorithm — <see cref="MlDsa87Algorithm"/>.</summary>
+    public string Algorithm { get; init; } = MlDsa87Algorithm;
 
     /// <summary>
-    /// The public key <b>exactly as the server publishes it</b>: standard base64 of the raw key
-    /// bytes.
+    /// The public key <b>exactly as the server publishes it</b>: standard base64 of the 2614-byte
+    /// ML-DSA-87 SubjectPublicKeyInfo DER.
     /// </summary>
     /// <remarks>
-    /// Kept as the published string rather than as decoded bytes because <b>the string is what the
-    /// <c>kid</c> hashes</b>. Normalising it — re-encoding, trimming, converting to PEM — changes
-    /// the hash and silently breaks every match. Use <see cref="TryGetPublicKeyBytes"/> for the
-    /// decoded form.
+    /// Kept as the published string so what an application pins is what the server serves. The
+    /// <c>kid</c> hashes the <em>decoded</em> DER bytes, not this string — see
+    /// <see cref="MlDsa87.KeyId(string)"/>. Use <see cref="TryGetPublicKeyBytes"/> for the decoded form.
     /// </remarks>
     public required string PublicKey { get; init; }
 
     /// <summary>
-    /// <see cref="ActiveStatus"/> or <see cref="RetiredStatus"/>.
+    /// <see cref="ActiveStatus"/> or <see cref="RetiredStatus"/> as served; empty when a fetched row
+    /// carried no status.
     /// </summary>
     /// <remarks>
-    /// Deliberately a <see cref="string"/> and not an enum. The column's <c>CHECK</c> admits
-    /// exactly those two today, but this fleet has been bitten by closed enums over wire values
-    /// before, and an unknown future status must not fail a whole decode.
+    /// Deliberately a <see cref="string"/> and not an enum, so an unknown future status does not fail
+    /// a whole decode. Only the exact value <see cref="ActiveStatus"/> makes a key
+    /// <see cref="IsLive">live</see>.
     /// </remarks>
     public string Status { get; init; } = ActiveStatus;
 
@@ -189,20 +180,31 @@ public sealed record SigningKey
 
     /// <summary>
     /// This key's id as computed locally from <see cref="PublicKey"/>, independently of what the
-    /// server served.
+    /// server served; empty when <see cref="PublicKey"/> is not valid base64.
     /// </summary>
-    public string ComputedKeyId => Ed25519.KeyId(PublicKey);
+    public string ComputedKeyId
+    {
+        get
+        {
+            try
+            {
+                return MlDsa87.KeyId(PublicKey);
+            }
+            catch (FormatException)
+            {
+                return string.Empty;
+            }
+        }
+    }
 
     /// <summary>
     /// Whether the server-published <see cref="KeyId"/> matches the one derived from
     /// <see cref="PublicKey"/>.
     /// </summary>
     /// <remarks>
-    /// Key lookup matches on the <em>served</em> id (see <see cref="Checkout.SigningKeySet.Find"/>) — the
-    /// server sets the resource id from the same value it writes into a file's claim, so that is
-    /// the authoritative side and the local computation is a cross-check. A
-    /// <see langword="false"/> here is worth reporting upstream; it is not something a client can
-    /// fix, and <see cref="Checkout.SigningKeySet.InconsistentKeys"/> surfaces it without failing the fetch.
+    /// A <see cref="Checkout.SigningKeySet"/> never uses a key for which this is <see langword="false"/>;
+    /// <see cref="Checkout.SigningKeySet.InconsistentKeys"/> lists such keys. A mismatch from the
+    /// server is worth reporting upstream.
     /// </remarks>
     public bool KeyIdIsSelfConsistent =>
         string.Equals(ComputedKeyId, KeyId, StringComparison.Ordinal);
@@ -210,20 +212,38 @@ public sealed record SigningKey
     /// <summary>Whether this key is retired — kept for verification, no longer signing.</summary>
     public bool IsRetired => string.Equals(Status, RetiredStatus, StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>Whether this key's <see cref="Algorithm"/> is Ed25519.</summary>
-    public bool IsEd25519 => string.Equals(Algorithm, Ed25519Algorithm, StringComparison.OrdinalIgnoreCase);
+    /// <summary>
+    /// Whether this key may verify a signed validation response: <see cref="Status"/> is exactly
+    /// <see cref="ActiveStatus"/> and <see cref="Retired"/> is unset.
+    /// </summary>
+    /// <remarks>
+    /// An allowlist: any other status — retired, unknown, missing or differently cased — or any
+    /// <see cref="Retired"/> value makes the key non-live. A validation response is signed by the
+    /// active key at the moment it is served, so a retired key has no business vouching for one.
+    /// Files and proofs are long-lived and keep accepting every usable key in the set. A key
+    /// pinned with <see cref="FromMlDsa87PublicKey"/> is live unless the application passes
+    /// <see cref="RetiredStatus"/>.
+    /// </remarks>
+    public bool IsLive => string.Equals(Status, ActiveStatus, StringComparison.Ordinal) && Retired is null;
+
+    /// <summary>Whether this key's <see cref="Algorithm"/> is ML-DSA-87.</summary>
+    public bool IsMlDsa87 => string.Equals(Algorithm, MlDsa87Algorithm, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
-    /// Decodes <see cref="PublicKey"/> into the raw 32 bytes Ed25519 verification needs, returning
-    /// <see langword="false"/> rather than throwing when it is not valid base64 of exactly
-    /// <see cref="Ed25519PublicKeyLength"/> bytes.
+    /// Decodes <see cref="PublicKey"/> into the SubjectPublicKeyInfo DER ML-DSA-87 verification needs,
+    /// returning <see langword="false"/> rather than throwing when it is not valid base64 of a
+    /// ML-DSA-87 SPKI (exactly <see cref="MlDsa87PublicKeyLength"/> bytes with the <c>id-ml-dsa-87</c> prefix).
     /// </summary>
+    /// <remarks>
+    /// The shape check pins the algorithm and parameter set: an SPKI for ML-DSA-44/65, an elliptic
+    /// curve or RSA is refused here, so such a row is never <em>usable</em>.
+    /// </remarks>
     public bool TryGetPublicKeyBytes(out byte[] bytes)
     {
         try
         {
             var decoded = Convert.FromBase64String(PublicKey);
-            if (decoded.Length != Ed25519PublicKeyLength)
+            if (!MlDsa87.HasSpkiShape(decoded))
             {
                 bytes = Array.Empty<byte>();
                 return false;
@@ -240,7 +260,7 @@ public sealed record SigningKey
     }
 
     /// <summary>
-    /// Builds an Ed25519 key record from the published public key alone, deriving
+    /// Builds an ML-DSA-87 key record from the published public key alone, deriving
     /// <see cref="KeyId"/> locally.
     /// </summary>
     /// <remarks>
@@ -249,16 +269,17 @@ public sealed record SigningKey
     /// path that makes offline verification work with no network access — which matters here more
     /// than usual, since a license-key credential cannot call the key-set endpoint at all.
     /// </remarks>
-    /// <param name="publicKey">The public key, standard base64 of the raw 32 bytes.</param>
+    /// <param name="publicKey">The public key, standard base64 of the 2614-byte SubjectPublicKeyInfo DER (<c>mlDsa87PublicKey</c> on the account, <c>publicKey</c> in the key set).</param>
     /// <param name="status">The key's status; defaults to <see cref="ActiveStatus"/>.</param>
-    public static SigningKey FromEd25519PublicKey(string publicKey, string status = ActiveStatus)
+    /// <exception cref="FormatException"><paramref name="publicKey"/> is not valid base64, so no <c>kid</c> can be derived.</exception>
+    public static SigningKey FromMlDsa87PublicKey(string publicKey, string status = ActiveStatus)
     {
         ArgumentNullException.ThrowIfNull(publicKey);
 
         return new SigningKey
         {
-            KeyId = Ed25519.KeyId(publicKey),
-            Algorithm = Ed25519Algorithm,
+            KeyId = MlDsa87.KeyId(publicKey),
+            Algorithm = MlDsa87Algorithm,
             PublicKey = publicKey,
             Status = status,
         };
@@ -266,8 +287,9 @@ public sealed record SigningKey
 
     /// <summary>
     /// Maps a JSON:API <c>signing-keys</c> resource onto this model, taking <see cref="KeyId"/>
-    /// from the resource <c>id</c> — which <b>is</b> the <c>kid</c>, so nothing is hashed on this
-    /// path.
+    /// from the resource <c>id</c>. A <see cref="Checkout.SigningKeySet"/> uses the key only when that
+    /// id equals the <c>kid</c> computed from the public key (<see cref="KeyIdIsSelfConsistent"/>).
+    /// A missing <c>status</c> stays empty, so the key is not <see cref="IsLive">live</see>.
     /// </summary>
     public static SigningKey FromResource(SigningKeyResource resource)
     {
@@ -277,9 +299,9 @@ public sealed record SigningKey
         return new SigningKey
         {
             KeyId = resource.Id,
-            Algorithm = attributes?.Algorithm ?? Ed25519Algorithm,
+            Algorithm = attributes?.Algorithm ?? MlDsa87Algorithm,
             PublicKey = attributes?.PublicKey ?? "",
-            Status = attributes?.Status ?? ActiveStatus,
+            Status = attributes?.Status ?? string.Empty,
             Created = attributes?.Created,
             Retired = attributes?.Retired,
         };

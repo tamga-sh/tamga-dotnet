@@ -4,69 +4,60 @@ using System.Text.Json.Serialization;
 namespace Tamga.Sdk.Models;
 
 /// <summary>
-/// The key/checkout signing algorithm configured on a license's policy. <c>None</c> means the
-/// policy has no scheme set — a legacy plain key string, unsigned.
+/// The signing scheme configured on a license's policy. ML-DSA-87 (FIPS 204) is the only scheme
+/// the server accepts or produces; <see cref="None"/> (no scheme set) means the same thing.
 /// </summary>
 [JsonConverter(typeof(LicenseSchemeConverter))]
 public enum LicenseScheme
 {
-    /// <summary>No scheme configured — legacy plain key string, unsigned.</summary>
+    /// <summary>No scheme set. The server treats an unset scheme as <see cref="MlDsa87Sign"/>.</summary>
     None,
 
-    /// <summary>Wire value <c>ED25519_SIGN</c>. Also the sole scheme used for license checkout (§E), independent of this field.</summary>
-    Ed25519Sign,
-
-    /// <summary>Wire value <c>RSA_2048_PKCS1_SIGN</c>.</summary>
-    Rsa2048Pkcs1Sign,
-
-    /// <summary>Wire value <c>RSA_2048_PKCS1_PSS_SIGN</c>.</summary>
-    Rsa2048Pkcs1PssSign,
-
-    /// <summary>Wire value <c>ECDSA_P256_SIGN</c>.</summary>
-    EcdsaP256Sign,
+    /// <summary>Wire value <c>ML_DSA_87_SIGN</c> — the only scheme the server issues.</summary>
+    MlDsa87Sign,
 
     /// <summary>
-    /// Wire value <c>RSA_2048_JWT_RS256</c>. Explicitly rejected server-side for machine files
-    /// (<c>422 SCHEME_NOT_SUPPORTED</c>) — <c>MachineFile</c> must throw
-    /// <see cref="SchemeNotSupportedException"/> rather than attempt JWT/RS256 verification.
+    /// Any wire value this SDK does not know — including every scheme a pre-ML-DSA server could
+    /// issue (<c>ED25519_SIGN</c>, <c>ECDSA_P256_SIGN</c>, the <c>RSA_2048_*</c> family) and the never-released
+    /// <c>ECDSA_P384_SIGN</c>. The
+    /// current server answers <c>422 SCHEME_NOT_SUPPORTED</c> for them, so a row carrying one is
+    /// stale data, not a different way of signing. Reading never throws; a value is never silently
+    /// mapped to <see cref="None"/>, which would claim a scheme that was never set.
     /// </summary>
-    Rsa2048JwtRs256,
+    Unknown,
 }
 
 /// <summary>
 /// Converts <see cref="LicenseScheme"/> to/from its wire string. An empty string or missing value
-/// maps to <see cref="LicenseScheme.None"/> (legacy unsigned key).
+/// maps to <see cref="LicenseScheme.None"/>; a string this SDK does not recognise maps to
+/// <see cref="LicenseScheme.Unknown"/> rather than throwing.
 /// </summary>
 public sealed class LicenseSchemeConverter : JsonConverter<LicenseScheme>
 {
     /// <summary>Deserializes the wire string into a <see cref="LicenseScheme"/>.</summary>
     public override LicenseScheme Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
     {
+        // A non-string token (a number, an object) is just as unrecognised as an unknown string:
+        // consume it and answer Unknown instead of letting GetString throw out of a model decode.
+        if (reader.TokenType != JsonTokenType.String && reader.TokenType != JsonTokenType.Null)
+        {
+            reader.Skip();
+            return LicenseScheme.Unknown;
+        }
+
         var value = reader.GetString();
         return value switch
         {
             null or "" => LicenseScheme.None,
-            "ED25519_SIGN" => LicenseScheme.Ed25519Sign,
-            "RSA_2048_PKCS1_SIGN" => LicenseScheme.Rsa2048Pkcs1Sign,
-            "RSA_2048_PKCS1_PSS_SIGN" => LicenseScheme.Rsa2048Pkcs1PssSign,
-            "ECDSA_P256_SIGN" => LicenseScheme.EcdsaP256Sign,
-            "RSA_2048_JWT_RS256" => LicenseScheme.Rsa2048JwtRs256,
-            _ => LicenseScheme.None,
+            "ML_DSA_87_SIGN" => LicenseScheme.MlDsa87Sign,
+            _ => LicenseScheme.Unknown,
         };
     }
 
-    /// <summary>Serializes the <see cref="LicenseScheme"/> as its wire string.</summary>
+    /// <summary>Serializes the <see cref="LicenseScheme"/> as its wire string; <see cref="LicenseScheme.Unknown"/> has none and is written as an empty string like <see cref="LicenseScheme.None"/>.</summary>
     public override void Write(Utf8JsonWriter writer, LicenseScheme value, JsonSerializerOptions options)
     {
-        writer.WriteStringValue(value switch
-        {
-            LicenseScheme.Ed25519Sign => "ED25519_SIGN",
-            LicenseScheme.Rsa2048Pkcs1Sign => "RSA_2048_PKCS1_SIGN",
-            LicenseScheme.Rsa2048Pkcs1PssSign => "RSA_2048_PKCS1_PSS_SIGN",
-            LicenseScheme.EcdsaP256Sign => "ECDSA_P256_SIGN",
-            LicenseScheme.Rsa2048JwtRs256 => "RSA_2048_JWT_RS256",
-            _ => "",
-        });
+        writer.WriteStringValue(value == LicenseScheme.MlDsa87Sign ? "ML_DSA_87_SIGN" : "");
     }
 }
 
@@ -659,7 +650,7 @@ public sealed record Policy
     [JsonPropertyName("authentication_strategy")]
     public string? AuthenticationStrategy { get; init; }
 
-    /// <summary>The key/checkout signing algorithm configured on this policy.</summary>
+    /// <summary>The signing scheme configured on this policy: <see cref="LicenseScheme.MlDsa87Sign"/>, <see cref="LicenseScheme.None"/> when unset (which the server treats as the same), or <see cref="LicenseScheme.Unknown"/> for any other wire value.</summary>
     [JsonPropertyName("scheme")]
     [JsonConverter(typeof(LicenseSchemeConverter))]
     public LicenseScheme Scheme { get; init; }

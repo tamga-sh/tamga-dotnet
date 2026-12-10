@@ -34,7 +34,7 @@ public enum HeartbeatStatus
     /// (<c>ALIVE</c>/<c>RESURRECTED</c>); <c>create</c> never sets the column and
     /// <c>reset-heartbeat</c> nulls it (<c>NOT_STARTED</c>);
     /// License validation emits <see cref="ValidationCode.HeartbeatDead"/> only for a <see cref="Scope.Fingerprint"/> on a policy with <c>require_heartbeat</c>, never off a heartbeat route. Where this value reaches a caller as a <see cref="HeartbeatStatus"/>: the machine inside a checked-out <c>.machine</c> file
-    /// (<see cref="Checkout.MachineFile.VerifyAndDecrypt(Tamga.Sdk.Models.LicenseScheme, System.ReadOnlySpan{byte}, string, string)"/>), which is resolved through a read
+    /// (<see cref="Checkout.MachineFile.VerifyAndDecrypt(System.ReadOnlySpan{byte}, string, string)"/>), which is resolved through a read
     /// query. Treat <c>if (status == Dead)</c> written against a ping result as dead code.
     ///
     /// ⚠ <b>And where it IS observable, it does not mean the row was culled</b>, deleted, or that
@@ -293,7 +293,7 @@ public sealed record Machine
     /// direct route to the same number.
     /// </description></item>
     /// <item><description>
-    /// <see cref="Checkout.MachineFile.VerifyAndDecrypt(Tamga.Sdk.Models.LicenseScheme, System.ReadOnlySpan{byte}, string, string)"/> — the machine embedded in a
+    /// <see cref="Checkout.MachineFile.VerifyAndDecrypt(System.ReadOnlySpan{byte}, string, string)"/> — the machine embedded in a
     /// <c>.machine</c> file from <see cref="TamgaClient.CheckOutMachineAsync"/> — is resolved
     /// through a query that DOES join <c>policies</c>, so there this carries the real
     /// policy-derived value. <c>NextHeartbeatAt - LastHeartbeatAt</c> on such a machine therefore

@@ -3,27 +3,18 @@
   <PropertyGroup>
     <!--
       net8.0 + net10.0. .NET 8 left Microsoft support on 2026-11-10, but dropping it would force
-      every consumer still on it to upgrade, so it stays; net10.0 (LTS) is ADDED. Consumers on
-      net8.0 resolve exactly the same dependency graph as before (NSec 24.4.0).
-      Do not add netstandard2.0 here without also adding a BouncyCastle (or similar) fallback for
-      AesGcm/Ed25519 — see CLAUDE.md "Cryptography Backend" gotcha. Do not "fix" the
-      NSec.Cryptography dependency below by swapping to BCL Ed25519 — it is not in the BCL on
-      net8.0, and this SDK verifies the same Ed25519 bytes on every TFM through one code path.
+      every consumer still on it to upgrade, so it stays; net10.0 (LTS) is ADDED.
+      AES-256-GCM, HKDF-SHA256 and SHA-384/512 are BCL. ML-DSA-87 comes from BouncyCastle (below)
+      on BOTH target frameworks: the BCL MLDsa type exists only on net10.0, is experimental there and
+      is unsupported on macOS, so it cannot be the only path. Do not add netstandard2.0 here without
+      also adding a fallback for AesGcm — see CLAUDE.md "Cryptography Backend".
     -->
     <TargetFrameworks>net8.0;net10.0</TargetFrameworks>
     <!--
-      Required by exactly one type: CanonicalJson.SerdeJsonEscaper in Proof.cs.
-      System.Text.Encodings.Web.TextEncoder's extension points
-      (TryEncodeUnicodeScalar / FindFirstCharacterToEncode) are declared with
-      char* parameters, so a custom encoder cannot be written without this.
-      That encoder is the only unsafe code in this assembly, its two unsafe
-      methods bounds-check every write, and there is no other way to make the
-      offline-proof canonical JSON byte-identical to serde_json — see the
-      escaping notes on CanonicalJson. Do not use this flag as licence to add
-      pointer code elsewhere.
-      Also required by the code the [LibraryImport] source generator emits for
+      Required by the code the [LibraryImport] source generator emits for
       Hardware/Native/WindowsNative.cs and MacOsNative.cs (the generated stubs
-      are unsafe; the hand-written code in those files is not).
+      are unsafe; the hand-written code in those files is not). Do not use this
+      flag as licence to add pointer code elsewhere.
     -->
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <RootNamespace>Tamga.Sdk</RootNamespace>
@@ -76,13 +67,10 @@
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
     </PackageReference>
     <!--
-      Ed25519 has no BCL implementation on net8.0. NSec.Cryptography (libsodium binding) is the
-      one non-BCL crypto dependency in this SDK — see CLAUDE.md. Per-TFM on purpose: NSec 25.x/26.x
-      dropped the net6/net7 (then net8) targets, so net8.0 keeps the 24.4.0 consumers already
-      resolve, and net10.0 takes the current NSec (libsodium 1.0.22), which targets net9.0 and up.
+      ML-DSA-87 (FIPS 204) verification with a context string (ParametersWithContext). The one
+      third-party runtime dependency; see Crypto/MlDsa87.cs and CLAUDE.md "Cryptography Backend".
     -->
-    <PackageReference Include="NSec.Cryptography" Version="24.4.0" Condition="'$(TargetFramework)' == 'net8.0'" />
-    <PackageReference Include="NSec.Cryptography" Version="26.4.0" Condition="'$(TargetFramework)' == 'net10.0'" />
+    <PackageReference Include="BouncyCastle.Cryptography" Version="2.7.0" />
   </ItemGroup>
 
 </Project>
