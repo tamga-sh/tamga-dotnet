@@ -614,6 +614,112 @@ files together (see the checklist above).
 server's `> 0 && <= 31536000` range check
 (`src/Tamga.Sdk/Checkout/MachineFile.cs::MachineFile.ValidateTtl`).
 
+## Testing your integration
+
+> **Test only.** `Tamga.Sdk.Testing` signs with a throwaway key that anyone running your
+> tests can regenerate. Never reference it from code that ships to customers, never pin a
+> test public key in a shipped build (whoever holds the test key could mint licences your
+> application would accept), and never use it with real licence keys, fingerprints or
+> customer data.
+
+Every Tamga signature carries a FIPS 204 context string, so a test cannot sign its own
+licence file with an arbitrary key any more. The `Tamga.Sdk.Testing` namespace (in the
+`Tamga.Sdk` package, no extra dependency) builds signed artefacts in the exact format the
+server issues, so the public verifiers accept them in your test suite:
+
+| Builder | Produces |
+|---|---|
+| `TestSigningKey.Generate()` / `FromSeed(seed)` | a throwaway ML-DSA-87 key: `PublicKeySpki`, `PublicKeyBase64`, `KeyId`, `Sign(message, context)` |
+| `TestSigningKey.CreateKeySet(current, retired…)` | a `SigningKeySet` with a live key and retired ones |
+| `TestOfflineFiles.LicenseFile` / `EncryptedLicenseFile` | a `-----BEGIN LICENSE FILE-----` PEM, plain or `aes-256-gcm+ml-dsa-87` |
+| `TestOfflineFiles.MachineFile` / `EncryptedMachineFile` | a `-----BEGIN MACHINE FILE-----` PEM, plain or encrypted |
+| `TestOfflineFiles.LicensePayload` / `MachinePayload` | the payload JSON, for the raw-JSON overloads |
+| `TestOfflineProofs.Create` | a `v3.` offline proof |
+| `TestSignedResponses.CreateResponse` / `CreateEnvelope` | the `meta.signed` validation envelope for the request your client just sent |
+
+Every `Test…Options` member has a default and every default set describes the same
+account, licence, machine and fingerprint (`TestDefaults`), so a licence file and a machine
+file built with no options verify together. Pass only what the test is about; the
+`Customize` hook edits the whole payload for anything the typed options cannot express.
+
+```csharp
+using Tamga.Sdk.Checkout;
+using Tamga.Sdk.Testing;
+using Xunit;
+
+public sealed class LicenseGateTests : IDisposable
+{
+    private readonly TestSigningKey _vendorKey = TestSigningKey.Generate();
+
+    public void Dispose() => _vendorKey.Dispose();
+
+    [Fact]
+    public void AnEncryptedLicenseFile_UnlocksTheFeature_WhenItCarriesTheEntitlement()
+    {
+        // The production code takes its trusted keys as a parameter; the test passes the test key.
+        SigningKeySet trusted = SigningKeySet.FromPublicKeys(_vendorKey.PublicKeyBase64);
+        string pem = TestOfflineFiles.EncryptedLicenseFile(
+            _vendorKey,
+            new TestLicenseOptions { LicenseKey = "ACME-1234", Entitlements = ["export"] });
+
+        var license = LicenseFile.Parse(pem).VerifyAndDecrypt(
+            trusted,
+            "ACME-1234",
+            new LicenseVerifyOptions { RequiredEntitlements = ["export"], RequireEncrypted = true });
+
+        Assert.Contains("export", license.Entitlements!);
+    }
+
+    [Fact]
+    public void AFileSignedByAnotherKey_IsRefused()
+    {
+        using var attacker = TestSigningKey.Generate();
+        SigningKeySet trusted = SigningKeySet.FromPublicKeys(_vendorKey.PublicKeyBase64);
+
+        string forged = TestOfflineFiles.LicenseFile(attacker);
+
+        Assert.Throws<SignatureVerificationException>(
+            () => LicenseFile.Parse(forged).VerifyAndDecrypt(trusted, TestDefaults.LicenseKey));
+    }
+}
+```
+
+Signed validation responses are answered from a fake `HttpMessageHandler`, using the request
+the client actually sent (its nonce, method, path and body are what the signature covers):
+
+```csharp
+sealed class StubHandler(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler
+{
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+        Task.FromResult(respond(request));
+}
+
+var handler = new StubHandler(request => TestSignedResponses.CreateResponse(
+    _vendorKey, request, TestSignedResponses.ValidationBody()));
+using var client = new TamgaClient(
+    new TamgaClientOptions
+    {
+        AccountId = "acct-1",
+        BaseUrl = "https://api.tamga.test",
+        ResponseSigning = new ResponseSigningOptions(SigningKeySet.FromPublicKeys(_vendorKey.PublicKeyBase64), Require: true),
+    },
+    new HttpClient(handler));
+
+var result = await client.ValidateByKeyAsync("ACME-1234");
+Assert.True(result.Valid);
+```
+
+Notes:
+
+- `FromSeed` makes a key from a 32-byte seed, so a fixture file committed to your test
+  project keeps verifying against the same public key. Signatures stay randomised, as the
+  server's are: assert on the verification outcome, never on signature bytes.
+- `SignWithRawContext` signs under any context string, the empty one included. It exists
+  for negative tests (proving your code refuses a signature made for another format) and
+  nothing else.
+- A signed validation response is verified only with a *live* key; a file or proof also
+  accepts retired ones. `CreateKeySet(current, retired…)` builds both cases.
+
 ## Security notes
 
 - **Both offline file formats derive their AES-256-GCM key with
