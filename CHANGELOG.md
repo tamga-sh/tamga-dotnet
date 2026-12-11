@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.6.1](https://github.com/tamga-sh/tamga-dotnet/compare/v2.6.0...v2.6.1) (2026-12-11)
+
+
+### Features
+
+* **testing:** add a test-only ML-DSA-87 signer and signed-artefact builders ([#69](https://github.com/tamga-sh/tamga-dotnet/issues/69)) ([7f0236d](https://github.com/tamga-sh/tamga-dotnet/commit/7f0236dafb35adc83df96ddabf578033682e0ac0))
+
 ## [2.6.0](https://github.com/tamga-sh/tamga-dotnet/compare/v2.5.0...v2.6.0) (2026-12-10)
 
 
