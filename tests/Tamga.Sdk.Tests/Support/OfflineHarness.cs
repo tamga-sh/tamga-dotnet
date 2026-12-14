@@ -21,6 +21,9 @@ internal sealed class ProbeBackend : IOfflineStateBackend
 
     public bool FailStores { get; set; }
 
+    /// <summary>What a failing store throws (default an <see cref="IOException"/>).</summary>
+    public Exception StoreFailure { get; set; } = new IOException("the disk is full");
+
     /// <summary>Runs (once) just before the next lock is taken: where a test interleaves another writer.</summary>
     public Action? BeforeLock { get; set; }
 
@@ -56,7 +59,7 @@ internal sealed class ProbeBackend : IOfflineStateBackend
     {
         if (FailStores)
         {
-            throw new IOException("the disk is full");
+            throw StoreFailure;
         }
 
         Stores++;

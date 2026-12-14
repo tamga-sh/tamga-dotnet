@@ -33,7 +33,8 @@ namespace Tamga.Sdk.Offline;
 /// lock to break. A lock that stays taken for 10 seconds is an <see cref="IOException"/>. Two cautions: .NET switches the
 /// open-file lock off when the environment variable <c>DOTNET_SYSTEM_IO_DISABLEFILELOCKING</c> is set, and a network or FUSE file
 /// system that cannot lock gives no exclusion (the byte lock fails loudly on most; the open-file lock on macOS does not). Put the
-/// state directory on a local disk.
+/// state directory on a local disk. On Windows a lock file that was deleted while another process still has it open (delete
+/// pending) cannot be opened and surfaces as <see cref="UnauthorizedAccessException"/> until that process lets go.
 /// </para>
 /// </remarks>
 public sealed class FileOfflineStateBackend : IOfflineStateBackend
@@ -214,6 +215,10 @@ public sealed class FileOfflineStateBackend : IOfflineStateBackend
                 stream = OpenLockFile(path);
                 RequireSeekable(stream, () => new IOException(NotRegularLockFile(path)));
 
+                // The path is looked at again (by attributes only: opening it a second time and closing that handle would drop the
+                // byte locks this process holds on the file) so a link swapped in after the first look is not taken for the file.
+                RequireNotLinkOrDirectory(path);
+
                 try
                 {
                     _lockByte(stream);
@@ -251,11 +256,14 @@ public sealed class FileOfflineStateBackend : IOfflineStateBackend
     }
 
     // Another holder: the open with no sharing (flock on Unix, a sharing violation on Windows) or the byte lock refused for now.
-    // .NET puts the operating system's own code in IOException.HResult: errno EAGAIN (11 on Linux, 35 on macOS) or EACCES (13)
-    // on Unix, a Win32 sharing or lock violation (32, 33) wrapped as 0x8007xxxx on Windows. Anything else is not worth waiting for.
+    // .NET puts the operating system's own code in IOException.HResult: the errno on Unix, a Win32 code wrapped as 0x8007xxxx on
+    // Windows. Anything else is not worth waiting for.
+    internal static readonly int WouldBlock = OperatingSystem.IsMacOS() ? 35 : 11;
+    internal const int Win32SharingViolation = unchecked((int)0x80070020);
+    internal const int Win32LockViolation = unchecked((int)0x80070021);
+
     private static bool IsBusy(Exception ex) =>
-        ex is IOException { HResult: var code }
-        && (code is 11 or 13 or 35 || ((code & unchecked((int)0xFFFF0000)) == unchecked((int)0x80070000) && (code & 0xFFFF) is 32 or 33));
+        ex is IOException { HResult: var code } && (code == WouldBlock || code == Win32SharingViolation || code == Win32LockViolation);
 
     // The lock file is the one thing in the state directory this SDK opens for writing without renaming over it, so it is held to
     // the same rule as the record. Managed .NET cannot open without following a link, so a link or a directory is refused before the

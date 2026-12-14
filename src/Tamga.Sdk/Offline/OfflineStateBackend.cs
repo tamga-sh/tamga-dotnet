@@ -31,7 +31,8 @@ public interface IOfflineStateBackend
     /// its own mutex (the in-memory backend does). The activator never takes it twice at once.
     /// </summary>
     /// <remarks>
-    /// May block: the file backend waits up to 10 seconds for another holder. Read-only calls of the activator do not take it.
+    /// Not re-entrant: a caller that already holds the lock must not take it again (the file backend would wait out its bound, the
+    /// memory backend would wait forever). May block: the file backend waits up to 10 seconds for another holder. Read-only calls of the activator do not take it.
     /// </remarks>
     /// <exception cref="IOException">The lock could not be taken (it stayed taken past the backend's bound, or the store cannot lock).</exception>
     /// <exception cref="UnauthorizedAccessException">The store is not writable by this account.</exception>

@@ -97,6 +97,34 @@ public sealed class OfflineLockingTests
     }
 
     [Fact]
+    public void AnythingACustomBackendThrowsWhileSavingTheReplacementStillLeavesTheReceiptListed()
+    {
+        var h = new OfflineHarness();
+        h.Activate();
+        h.Activator.CreateDeactivationReceipt();
+        h.Clock.Unix += (8 * 24 * 3600) + 1;
+        h.Backend.StoreFailure = new InvalidOperationException("the keychain refused");
+        h.Backend.FailStores = true;
+
+        var listed = h.Activator.PendingReceipts();
+
+        Assert.Single(listed);
+    }
+
+    [Fact]
+    public void AFatalFailureOfTheLockIsNotSwallowedByAListing()
+    {
+        var h = new OfflineHarness();
+        h.Activate();
+        h.Activator.CreateDeactivationReceipt();
+        h.Clock.Unix += (8 * 24 * 3600) + 1;
+        h.Backend.LockFailure = new OutOfMemoryException();
+        h.Backend.FailLock = true;
+
+        Assert.Throws<OutOfMemoryException>(() => h.Activator.PendingReceipts());
+    }
+
+    [Fact]
     public async Task AMemoryLockMayBeLetGoOfFromAnotherThread()
     {
         var backend = new MemoryOfflineStateBackend();

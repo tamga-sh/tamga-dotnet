@@ -198,6 +198,8 @@ public sealed partial class OfflineActivator
         {
             // Everything that ends without a write (a refusal, the request that already waits) is decided on a lock-free read, so
             // it never takes the lock and never creates the state directory or the lock file.
+            // The raw clock on purpose: a request's time is informational (the server judges it against its own clock, A5), unlike the
+            // trusted time that receipts and verification use.
             var now = SystemNow();
             var (state, _) = LoadForRequest(kind);
             if (DecideRequest(state, kind, now) is { } waiting)
@@ -336,7 +338,11 @@ public sealed partial class OfflineActivator
         return Show(OfflineRequestKind.Deactivate, state.Receipts[^1].Text);
     }
 
-    /// <summary>Every deactivation receipt still waiting to be delivered, oldest first, exactly as created. Empty when none is.</summary>
+    /// <summary>
+    /// Every deactivation receipt still waiting to be delivered, oldest first, exactly as created. Empty when none is. A receipt older
+    /// than a week is made anew; when the store lock cannot be taken or the replacement cannot be saved, the receipts are still
+    /// returned (re-made in memory) and no error is thrown: a receipt that waits for delivery must stay listable.
+    /// </summary>
     public IReadOnlyList<OfflineDeactivationReceipt> PendingReceipts()
     {
         lock (_gate)
@@ -394,8 +400,12 @@ public sealed partial class OfflineActivator
     // on a rolled-back clock, since a receipt that is waiting for delivery must stay listable.
     private long ReceiptClock(OfflineStateRecord state) => Math.Max(SystemNow(), Math.Max(state.HighWater, MemoMark));
 
+    // What a listing may swallow from a backend it does not control: anything but a cancellation or a fatal runtime failure.
+    private static bool IsRecoverable(Exception ex) =>
+        ex is not (OperationCanceledException or OutOfMemoryException or StackOverflowException or AccessViolationException or ThreadAbortException);
+
     // Re-reads the record under the store lock and re-mints what is stale there. A lock that cannot be taken is not fatal for a
-    // listing: the receipts are still shown, re-minted in memory.
+    // listing: the receipts are still shown, re-minted in memory (this swallows the lock failure on purpose; see PendingReceipts).
     private OfflineStateRecord RemintUnderLock(long now)
     {
         IDisposable? storeLock = null;
@@ -403,7 +413,7 @@ public sealed partial class OfflineActivator
         {
             storeLock = _backend.AcquireLock();
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (IsRecoverable(ex))
         {
             // fall through: nothing can be persisted without the lock, and whatever kept it from being taken (a busy lock, a read-only
             // directory, a backend of the application's own) is no reason to hide receipts that wait for delivery
@@ -438,9 +448,9 @@ public sealed partial class OfflineActivator
         {
             Save(next, resetMark: false);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (IsRecoverable(ex))
         {
-            // Returned as made; the next call finds it in _reminted.
+            // Returned as made (whatever a custom backend's save threw); the next call finds it in _reminted.
         }
 
         return next;

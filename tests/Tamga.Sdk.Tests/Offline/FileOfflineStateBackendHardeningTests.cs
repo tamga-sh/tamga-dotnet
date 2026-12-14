@@ -12,7 +12,7 @@ namespace Tamga.Sdk.Tests.Offline;
 /// <summary>Lock contention, odd entries at the state path and the one look-then-open race of the file backend.</summary>
 public sealed class FileOfflineStateBackendHardeningTests : IDisposable
 {
-    private static readonly int Eagain = OperatingSystem.IsMacOS() ? 35 : OperatingSystem.IsWindows() ? unchecked((int)0x80070021) : 11;
+    private static readonly int Eagain = OperatingSystem.IsWindows() ? FileOfflineStateBackend.Win32LockViolation : FileOfflineStateBackend.WouldBlock;
     private readonly string _root = Path.Combine(Path.GetTempPath(), "tamga-offline-hard-" + Guid.NewGuid().ToString("N"));
 
     public void Dispose()
@@ -69,11 +69,15 @@ public sealed class FileOfflineStateBackendHardeningTests : IDisposable
         Assert.Contains(FileOfflineStateBackend.LockFileName, ex.Message, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void AnotherByteLockFailureIsReportedAsALockThatCannotBeTakenAtOnce()
+    [Theory]
+    [InlineData(37)]
+    [InlineData(13)]
+    [InlineData(5)]
+    [InlineData(unchecked((int)0x80131620))]
+    public void AnotherByteLockFailureIsReportedAsALockThatCannotBeTakenAtOnce(int hresult)
     {
         var sleeps = 0;
-        var backend = With(Dir("enolck"), _ => sleeps++, _ => throw new IOException("no locks", 37));
+        var backend = With(Dir("enolck"), _ => sleeps++, _ => throw new IOException("no locks", hresult));
 
         var ex = Assert.Throws<IOException>(() => backend.AcquireLock());
 
