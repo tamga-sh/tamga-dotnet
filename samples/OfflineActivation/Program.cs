@@ -106,10 +106,16 @@ catch (OfflineVerificationException ex)
     Console.Error.WriteLine($"{ex.Code}: {ex.Message}");
     return 1;
 }
+catch (IOException ex)
+{
+    // The state lock stayed taken by another process (or the state could not be written): nothing was changed. Try again.
+    Console.Error.WriteLine($"The offline state is busy or not writable: {ex.Message}");
+    return 4;
+}
 
 static int Carry(OfflineRequest request)
 {
-    File.WriteAllText(request.FileName, request.Text);
+    File.WriteAllBytes(request.FileName, request.FileBytes);
     Console.WriteLine($"Wrote {request.FileName}. Open the Tamga activation page on a connected device and upload it.");
     if (request.Url is not null)
     {

@@ -642,7 +642,7 @@ if (status.State == OfflineStatusState.None)
 {
     // 1. Make a request. Calling it again while one waits returns the same request (idempotent).
     OfflineRequest request = activator.CreateRequest(OfflineRequestKind.Activate);
-    File.WriteAllText(request.FileName, request.Text);   // carry the file, or open request.Url, on a connected device
+    File.WriteAllBytes(request.FileName, request.FileBytes);   // carry the file, or open request.Url, on a connected device
 
     // 2. The page returns "<name>.tamga". Import it on this machine, whenever it arrives.
     VerifiedOffline verified = activator.ImportBundle(File.ReadAllText("bundle.tamga"));
@@ -667,6 +667,14 @@ lock file so several processes can share it without losing each other's updates.
 to choose the directory, or implement `IOfflineStateBackend` (`Load`, `Store`, `AcquireLock`) to keep the record in a keychain or
 a vault. On iOS and Android there is no default: the platform's own storage must be supplied.
 
+**Blocking.** The API is synchronous (it only does local file I/O). A call that changes the record (`CreateRequest`,
+`ImportBundle`, `VerifyInstalled` when it raises the time mark, `CreateDeactivationReceipt`, `ClearDeactivationReceipt`) waits
+for the store lock held by another process or activator, up to 10 seconds with the file backend, then throws `IOException`:
+treat that as "busy, try again". On a UI thread or in ASP.NET run those calls through `Task.Run`. `Status()`,
+`PendingRequest()` and `TrustedNow()` read without the lock and never wait behind a writer. The lock relies on the operating
+system's file locking: `DOTNET_SYSTEM_IO_DISABLEFILELOCKING` switches it off, and a network or FUSE file system that cannot
+lock gives no exclusion; keep the state directory on a local disk.
+
 **Recovering from damage.** When the record is unreadable, was edited, or was sealed under another licence key, `Status()`,
 `VerifyInstalled()` and the other calls throw `StateTamperedException` (`STATE_TAMPERED`). The application's recovery is one
 call: `CreateRequest(OfflineRequestKind.Activate)` starts again from an empty record (the seat is then re-issued by the server
@@ -680,14 +688,15 @@ try
 catch (StateTamperedException)
 {
     var request = activator.CreateRequest(OfflineRequestKind.Activate);   // start over
-    // ... carry request.Text to the page as in step 1
+    // ... carry request.FileBytes to the page as in step 1
     throw;
 }
 ```
 
 **Time.** A machine with no network has no trusted clock, so the SDK keeps a high-water mark of the latest time it has seen
-(raised at most once a minute while verifying) and throws `ClockRollbackException` (`CLOCK_ROLLED_BACK`) when the system clock
-falls more than `RollbackTolerance` (default 300 s, range 60 s to 3600 s) behind it. The mark lives in the sealed record, so
+(raised at most once a minute while verifying) and throws `ClockRollbackException` (`CLOCK_ROLLBACK`) when the system clock
+falls more than `RollbackTolerance` (default 300 s, range 60 s to 3600 s) behind it. A deactivation done by another process is
+noticed by `VerifyInstalled` when it next raises the mark, at most once a minute. The mark lives in the sealed record, so
 deleting the record is the only way to reset it.
 
 **Residual risks, in plain words.**
@@ -701,7 +710,7 @@ deleting the record is the only way to reset it.
 
 Every refusal carries a stable `Code`: `OFFLINE_BUNDLE_INVALID` (one fixed message for anything wrong up to the signature, so it
 leaks nothing), `OFFLINE_NO_PENDING_REQUEST`, `OFFLINE_NONCE_MISMATCH`, `OFFLINE_BUNDLE_OUTDATED`, `OFFLINE_BUNDLE_REVOKED`,
-`OFFLINE_ALREADY_INSTALLED`, `OFFLINE_RECEIPT_LIMIT`, `OFFLINE_REQUEST_TOO_LARGE`, `CLOCK_ROLLED_BACK`, `STATE_TAMPERED`,
+`OFFLINE_ALREADY_INSTALLED`, `OFFLINE_RECEIPT_LIMIT`, `OFFLINE_REQUEST_TOO_LARGE`, `CLOCK_ROLLBACK`, `STATE_TAMPERED`,
 `STATE_MISSING` and `OFFLINE_CONFIG`.
 
 ## Testing your integration
