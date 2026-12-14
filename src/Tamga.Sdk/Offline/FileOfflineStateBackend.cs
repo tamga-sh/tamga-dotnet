@@ -223,20 +223,63 @@ public sealed class FileOfflineStateBackend : IOfflineStateBackend
         var deadline = Stopwatch.GetTimestamp() + (long)(Stopwatch.Frequency * LockWait.TotalSeconds);
         while (true)
         {
+            RequireRegularLockFile(path);
             try
             {
-                return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, bufferSize: 1, FileOptions.None);
+                var stream = OpenLockFile(path);
+                try
+                {
+                    // Opening with no sharing is the cross-process lock; locking the byte as well makes a file system that
+                    // cannot lock at all fail here, loudly, instead of silently leaving the store unprotected.
+                    RequireRegularLockFile(path);
+                    if (!OperatingSystem.IsMacOS())
+                    {
+                        stream.Lock(0, 1);
+                    }
+
+                    return stream;
+                }
+                catch (Exception ex) when (ex is IOException or NotSupportedException or PlatformNotSupportedException)
+                {
+                    stream.Dispose();
+                    throw new LockUnsupportedException($"The file system of {_directory} cannot lock {LockFileName}, so the offline state cannot be changed safely.", ex);
+                }
             }
-            catch (IOException) when (Stopwatch.GetTimestamp() < deadline)
+            catch (IOException ex) when (ex is not LockUnsupportedException && Stopwatch.GetTimestamp() < deadline && IsContention(path))
             {
                 _sleep(LockRetryDelay);
             }
-            catch (IOException ex)
+            catch (IOException ex) when (ex is not LockUnsupportedException && IsContention(path))
             {
                 throw new IOException($"The offline state lock {path} stayed taken for {LockWait.TotalSeconds} seconds.", ex);
             }
         }
     }
+
+    // The lock file is the one thing in the state directory this SDK opens for writing without renaming over it, so it is held to
+    // the same rule as the record: a regular file, never a link that leads somewhere else (managed .NET cannot open without following
+    // one, so the path is judged before and after the open).
+    private static void RequireRegularLockFile(string path)
+    {
+        if (Entry.KindOf(new FileInfo(path)) is EntryKind.Symlink or EntryKind.Directory or EntryKind.Other)
+        {
+            throw new IOException($"The offline state lock path {path} is not a regular file. Remove it and try again: this SDK never deletes it.");
+        }
+    }
+
+    private static FileStream OpenLockFile(string path)
+    {
+        var options = new FileStreamOptions { Mode = FileMode.OpenOrCreate, Access = FileAccess.ReadWrite, Share = FileShare.None, BufferSize = 1 };
+        if (!OperatingSystem.IsWindows())
+        {
+            options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        }
+
+        return new FileStream(path, options);
+    }
+
+    // A taken lock is an IOException from the open; a refused path or a file system without locks is also one, but must not be waited for.
+    private static bool IsContention(string path) => Entry.KindOf(new FileInfo(path)) is EntryKind.Regular or EntryKind.Missing;
 
     internal void RetryRename(Action rename)
     {
@@ -315,6 +358,8 @@ public sealed class FileOfflineStateBackend : IOfflineStateBackend
         }
     }
 
+    private sealed class LockUnsupportedException(string message, Exception inner) : IOException(message, inner);
+
     private enum EntryKind
     {
         Missing,
@@ -370,7 +415,13 @@ public sealed class FileOfflineStateBackend : IOfflineStateBackend
                 using var reader = new TarReader(archive);
                 return reader.GetNextEntry()?.EntryType is TarEntryType.RegularFile or TarEntryType.V7RegularFile;
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or NotSupportedException or ArgumentException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // The writer only opens an entry that is a regular file; a pipe, socket or device is typed without being opened.
+                // So a failure to open (a lock held by another handle, a permission) means there is a file there.
+                return true;
+            }
+            catch (Exception ex) when (ex is InvalidDataException or NotSupportedException or ArgumentException)
             {
                 return false;
             }

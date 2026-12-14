@@ -350,4 +350,106 @@ public sealed class OfflineStoreSafetyTests : IDisposable
         Assert.True(Path.IsPathRooted(backend.StatePath));
         Assert.Equal(Path.Combine(Directory.GetCurrentDirectory(), "relative", "state", FileOfflineStateBackend.StateFileName), backend.StatePath);
     }
+
+    [Fact]
+    public void TheLockWaitIsBoundedByTheClockEvenWhenSleepingDoesNothing()
+    {
+        var dir = Path.Combine(_root, "deadline");
+        var sleeps = 0;
+        var held = new FileOfflineStateBackend(dir).AcquireLock();
+        var impatient = new FileOfflineStateBackend(dir, TimeProvider.System, _ => sleeps++, () => false) { LockWait = TimeSpan.FromMilliseconds(200) };
+        var watch = Stopwatch.StartNew();
+
+        using (held)
+        {
+            Assert.Throws<IOException>(() => impatient.AcquireLock());
+        }
+
+        Assert.InRange(watch.Elapsed, TimeSpan.FromMilliseconds(150), TimeSpan.FromSeconds(10));
+        Assert.True(sleeps > 0, "every retry sleeps");
+    }
+
+    [Fact]
+    public void ASymbolicLinkAtTheLockPathIsRefusedAtOnceAndItsTargetIsNotTouched()
+    {
+        var dir = Path.Combine(_root, "lock-link");
+        Directory.CreateDirectory(dir);
+        var target = Path.Combine(_root, "elsewhere.bin");
+        File.WriteAllBytes(target, [5]);
+        File.CreateSymbolicLink(Path.Combine(dir, FileOfflineStateBackend.LockFileName), target);
+        var backend = new FileOfflineStateBackend(dir) { LockWait = TimeSpan.FromSeconds(30) };
+        var watch = Stopwatch.StartNew();
+
+        var ex = Assert.Throws<IOException>(() => backend.AcquireLock());
+
+        Assert.Contains(FileOfflineStateBackend.LockFileName, ex.Message, StringComparison.Ordinal);
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(5));
+        Assert.Equal([5], File.ReadAllBytes(target));
+    }
+
+    [Fact]
+    public void ADirectoryAtTheLockPathIsRefusedAtOnceAndNeverDeleted()
+    {
+        var dir = Path.Combine(_root, "lock-dir");
+        var lockPath = Path.Combine(dir, FileOfflineStateBackend.LockFileName);
+        Directory.CreateDirectory(lockPath);
+        var backend = new FileOfflineStateBackend(dir) { LockWait = TimeSpan.FromSeconds(30) };
+        var watch = Stopwatch.StartNew();
+
+        Assert.Throws<IOException>(() => backend.AcquireLock());
+
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(5));
+        Assert.True(Directory.Exists(lockPath));
+    }
+
+    [Fact]
+    public async Task APipeAtTheLockPathIsRefusedWithoutBlocking()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var dir = Path.Combine(_root, "lock-fifo");
+        Directory.CreateDirectory(dir);
+        var lockPath = Path.Combine(dir, FileOfflineStateBackend.LockFileName);
+        using (var mkfifo = System.Diagnostics.Process.Start(new ProcessStartInfo("mkfifo", lockPath) { UseShellExecute = false }))
+        {
+            Assert.NotNull(mkfifo);
+            await mkfifo.WaitForExitAsync();
+            Assert.Equal(0, mkfifo.ExitCode);
+        }
+
+        var backend = new FileOfflineStateBackend(dir);
+
+        await Task.Run(() => Assert.Throws<IOException>(() => backend.AcquireLock())).WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.True(File.Exists(lockPath));
+    }
+
+    [Fact]
+    public void TheLockFileIsCreatedPrivateInANewStateDirectory()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var dir = Path.Combine(_root, "lock-mode");
+
+        new FileOfflineStateBackend(dir).AcquireLock().Dispose();
+
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(Path.Combine(dir, FileOfflineStateBackend.LockFileName)));
+    }
+
+    [Fact]
+    public void ALockIsFreeAgainOnceTheHolderLetsGo()
+    {
+        var dir = Path.Combine(_root, "relock");
+        var backend = new FileOfflineStateBackend(dir);
+
+        backend.AcquireLock().Dispose();
+
+        backend.AcquireLock().Dispose();
+    }
 }

@@ -101,8 +101,13 @@ public sealed class OfflineReceiptResilienceTests
         {
             var h = new OfflineHarness(configure: c => new OfflineConfig
             {
-                AccountId = c.AccountId, ProductId = c.ProductId, LicenseKey = c.LicenseKey, Fingerprint = c.Fingerprint,
-                TrustedKeys = c.TrustedKeys, TimeProvider = c.TimeProvider, State = new FileOfflineStateBackend(dir),
+                AccountId = c.AccountId,
+                ProductId = c.ProductId,
+                LicenseKey = c.LicenseKey,
+                Fingerprint = c.Fingerprint,
+                TrustedKeys = c.TrustedKeys,
+                TimeProvider = c.TimeProvider,
+                State = new FileOfflineStateBackend(dir),
             });
 
             h.Activator.Status();
