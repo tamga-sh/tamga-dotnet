@@ -41,7 +41,8 @@ tamga-dotnet/
 │       ├── MachineFile.cs             — .machine parse/verify/decrypt — ML-DSA-87, machine-file context, HKDF key
 │       ├── SigningKeySet.cs           — the account's key set (rotation), verify-first
 │       └── OfflineFiles.cs            — VerifyLicenseAndMachine
-│   └── Testing/                       — TEST-ONLY public signer + builders (Tamga.Sdk.Testing): TestSigningKey, TestOfflineFiles, TestOfflineProofs, TestSignedResponses
+│   ├── Offline/                       — module 21 air-gapped activation: OfflineActivator (+ .Import), OfflineRequestBuilder (tor1.), OfflineBundleReader, OfflineState (sealed record), FileOfflineStateBackend / MemoryOfflineStateBackend, OfflineErrors
+│   └── Testing/                       — TEST-ONLY public signer + builders (Tamga.Sdk.Testing): TestSigningKey, TestOfflineFiles, TestOfflineProofs, TestSignedResponses, TestOfflineBundles
 │
 ├── tests/Tamga.Sdk.Tests/             — xUnit, mirrors src/ 1:1 (one *Tests.cs per src file)
 │
@@ -50,7 +51,7 @@ tamga-dotnet/
     └── release.yml                    — release-please + MinVer + dotnet pack/push
 ```
 
-The tree above is abridged: `Models/` also holds `Component.cs`, `Process.cs`, `Entitlement.cs`, `Health.cs`, `Release.cs` and `OffsetPage.cs`; `Client.cs` has `Client.*.cs` partial-class siblings (`Checkout`, `ComponentsProcesses`, `Entitlements`, `Machines`, `Proof`, `Policies`, `Releases`, `Health`); and `samples/` holds seven runnable console programs (`SecureIntegration` is the product-pinned reference).
+The tree above is abridged: `Models/` also holds `Component.cs`, `Process.cs`, `Entitlement.cs`, `Health.cs`, `Release.cs` and `OffsetPage.cs`; `Client.cs` has `Client.*.cs` partial-class siblings (`Checkout`, `ComponentsProcesses`, `Entitlements`, `Machines`, `Proof`, `Policies`, `Releases`, `Health`); and `samples/` holds eight runnable console programs (`SecureIntegration` is the product-pinned reference).
 
 **`Testing/` is a deliberate, public, test-only surface** (README "Testing your integration"): it signs with a throwaway ML-DSA-87 key (BouncyCastle `MLDsaSigner` + `ParametersWithContext`, the same code the verifier uses) and builds licence/machine files, `v3.` proofs and signed validation envelopes for an integrator's own tests. It must never change verifier behaviour, never import any private key format other than a 32-byte FIPS 204 seed, and every public member's XML docs say it is test-only. `tests/Tamga.Sdk.Tests/Testing/` round-trips every builder through the public verifiers and pins `FromSeed` against an independent implementation (Python `cryptography`).
 
@@ -163,3 +164,10 @@ Pulled from the Tamga API protocol specification's "Known Server-Side Gaps" sect
 
 Branches: `feat/*`, `fix/*`, `chore/*`, `refactor/*`, `docs/*`
 Commits: [Conventional Commits](https://www.conventionalcommits.org/) (`feat: …`, `fix: …`, etc.) — release-please's changelog/version-bump decision is driven directly by these prefixes on `main`, so an inaccurate type on a squashed PR silently mis-triggers (or skips) a release.
+
+## Offline activation (module 21)
+
+- **Spec and vectors.** The contract is tamga-api-internal `docs/plans/21-offline-activation.md` (with its amendments A1-A32) and `docs/sdk.md` section 19. `tests/Tamga.Sdk.Tests/Fixtures/Offline/` holds the shared vectors (`offline-request-v1.json`, `offline-bundle-v1.json`, copied byte for byte from tamga-api-internal) and the server-minted `Bundles/` (copied from the Rust SDK's generated set); `PROVENANCE.md` records the sources and `OfflineVectorProvenanceTests` pins their hashes. Never regenerate or hand-edit them: ML-DSA signing is randomised, so they are verify-only vectors.
+- **One opaque error.** Everything wrong with a bundle up to and including its signature is `OFFLINE_BUNDLE_INVALID` with one fixed message; only post-signature shape errors carry a detail. A wrong licence key is indistinguishable from a damaged record (`STATE_TAMPERED`) and recovers through `CreateRequest(Activate)`.
+- **Every state change is a read-modify-write under `IOfflineStateBackend.AcquireLock()`** (a sibling lock file for the file backend). `VerifyInstalled` verifies without the lock, then re-loads under it and only raises the high-water mark on the fresh record; never save a record loaded before a long operation.
+- **Serialisation is hand-written** (`Utf8JsonWriter`/`JsonDocument`) so the AOT check stays green; do not add reflection-based serialisation to this folder.
