@@ -7,6 +7,7 @@ using Tamga.Sdk.Offline;
 namespace Tamga.Sdk.Testing;
 
 /// <summary>What a bundle built by <see cref="TestOfflineBundles"/> carries. Everything not named here comes from the request.</summary>
+/// <remarks><b>TEST ONLY.</b> See <see cref="TestSigningKey"/>: never ship a test public key or use it with real data.</remarks>
 public sealed record TestOfflineBundleOptions
 {
     /// <summary>The licence key the inner files are encrypted under. Default <see cref="TestDefaults.LicenseKey"/>.</summary>
@@ -61,9 +62,9 @@ public sealed record TestOfflineBundleOptions
 /// <summary>
 /// Builds <c>.tamga</c> offline bundles the way the server does, for unit tests of an application that uses
 /// <see cref="OfflineActivator"/>: a bundle is signed with ML-DSA-87 under the offline-bundle context, and carries an encrypted
-/// licence file and machine file. Test code only: a key made by <see cref="TestSigningKey"/> must never be pinned in a build
-/// that ships.
+/// licence file and machine file.
 /// </summary>
+/// <remarks><b>TEST ONLY.</b> A key made by <see cref="TestSigningKey"/> must never be pinned in a build that ships.</remarks>
 public static class TestOfflineBundles
 {
     /// <summary>
