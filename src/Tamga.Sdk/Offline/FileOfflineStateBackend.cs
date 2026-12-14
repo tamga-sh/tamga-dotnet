@@ -39,7 +39,7 @@ namespace Tamga.Sdk.Offline;
 /// </remarks>
 public sealed class FileOfflineStateBackend : IOfflineStateBackend
 {
-    internal const string StateFileName = "offline-state.bin";
+    internal const string StateFileName = "offline-state-dotnet-v1.bin";
     internal const string LockFileName = "offline-state.lock";
     internal static readonly TimeSpan DefaultLockTimeout = TimeSpan.FromSeconds(10);
     internal static readonly TimeSpan LockRetryDelay = TimeSpan.FromMilliseconds(20);

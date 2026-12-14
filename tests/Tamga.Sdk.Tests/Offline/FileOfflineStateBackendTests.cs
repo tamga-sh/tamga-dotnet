@@ -22,6 +22,20 @@ public sealed class FileOfflineStateBackendTests : IDisposable
         new(dir ?? Dir(), time ?? TimeProvider.System, sleep ?? (_ => { }), () => windows);
 
     [Fact]
+    public void TheDefaultStateFileNameIsPerSdk()
+    {
+        // The name is wire-visible to other SDKs on the same host (A43): each seals its own record layout, so each owns its file.
+        Assert.Equal("offline-state-dotnet-v1.bin", FileOfflineStateBackend.StateFileName);
+
+        var backend = Backend();
+        backend.Store([1]);
+
+        Assert.Equal("offline-state-dotnet-v1.bin", Path.GetFileName(backend.StatePath));
+        Assert.True(File.Exists(Path.Combine(Dir(), "offline-state-dotnet-v1.bin")));
+        Assert.False(File.Exists(Path.Combine(Dir(), "offline-state.bin")));
+    }
+
+    [Fact]
     public void LoadOfAMissingDirectoryOrFileIsNull()
     {
         Assert.Null(Backend().Load());
