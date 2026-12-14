@@ -1,5 +1,5 @@
-using System.Globalization;
 using System.Security.Cryptography;
+using Microsoft.Win32.SafeHandles;
 
 namespace Tamga.Sdk.Offline;
 
@@ -20,8 +20,10 @@ namespace Tamga.Sdk.Offline;
 /// <para>
 /// A directory or other non-regular entry at the state path is damage (<see cref="StateTamperedException"/> on
 /// <see cref="Load"/>) that the backend never deletes: <see cref="Store"/> names the path and asks for its removal.
-/// A symbolic link, a file that is not regular and anything over 2 MiB is refused when read; the file is inspected
-/// before it is opened and again afterwards, so one swapped in between is noticed.
+/// A symbolic link, a directory, a handle that cannot seek and anything over 2 MiB is refused when read. Only the opened
+/// handle is judged: a record that a concurrent <see cref="Store"/> renamed over the old one is read, not reported as
+/// tampering. Managed .NET cannot open a path without following links or without blocking, so a named pipe planted at the
+/// path can still block a <see cref="Load"/>; the directory this backend owns is private (0700) for that reason.
 /// </para>
 /// </remarks>
 public sealed class FileOfflineStateBackend : IOfflineStateBackend
@@ -116,22 +118,58 @@ public sealed class FileOfflineStateBackend : IOfflineStateBackend
             return null;
         }
 
+        // A symbolic link or directory is refused before anything is opened. Everything after that is judged on the
+        // opened handle alone: the earlier look is never compared with it, so a file that a concurrent Store legitimately
+        // renamed over the record in between is read, not reported as tampering.
         Entry.RequireRegular(info);
-        if (info.Length > MaxStateFileBytes)
+        SafeFileHandle handle;
+        try
+        {
+            handle = File.OpenHandle(StatePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, FileOptions.SequentialScan);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return null;
+        }
+
+        using (handle)
+        {
+            return ReadAll(handle);
+        }
+    }
+
+    private static byte[] ReadAll(SafeFileHandle handle)
+    {
+        long length;
+        try
+        {
+            length = RandomAccess.GetLength(handle);
+        }
+        catch (NotSupportedException)
+        {
+            // A pipe or other handle that cannot seek is not a regular file.
+            throw new StateTamperedException("the state path is not a regular file");
+        }
+
+        if (length > MaxStateFileBytes)
         {
             throw new StateTamperedException($"the state file is larger than {MaxStateFileBytes} bytes");
         }
 
-        using var stream = new FileStream(StatePath, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 1, FileOptions.SequentialScan);
-        var after = new FileInfo(StatePath);
-        if (!Entry.Exists(after) || !Entry.SameFile(info, after, stream.Length))
+        var data = new byte[length];
+        var read = 0;
+        while (read < data.Length)
         {
-            throw new StateTamperedException("the state file changed while it was being read");
+            var n = RandomAccess.Read(handle, data.AsSpan(read), read);
+            if (n == 0)
+            {
+                throw new StateTamperedException("the state file shrank while it was being read");
+            }
+
+            read += n;
         }
 
-        var data = new byte[stream.Length];
-        stream.ReadExactly(data);
-        if (stream.ReadByte() >= 0)
+        if (RandomAccess.Read(handle, new byte[1], length) > 0)
         {
             throw new StateTamperedException("the state file grew while it was being read");
         }
@@ -256,10 +294,5 @@ public sealed class FileOfflineStateBackend : IOfflineStateBackend
                 throw new StateTamperedException("the state path is not a regular file");
             }
         }
-
-        public static bool SameFile(FileInfo before, FileInfo after, long openedLength) =>
-            IsRegular(after) && before.Length == after.Length && after.Length == openedLength
-            && before.LastWriteTimeUtc == after.LastWriteTimeUtc
-            && before.CreationTimeUtc.ToString("O", CultureInfo.InvariantCulture) == after.CreationTimeUtc.ToString("O", CultureInfo.InvariantCulture);
     }
 }

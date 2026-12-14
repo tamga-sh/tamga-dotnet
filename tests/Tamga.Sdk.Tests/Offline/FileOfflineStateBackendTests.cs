@@ -115,6 +115,38 @@ public sealed class FileOfflineStateBackendTests : IDisposable
     }
 
     [Fact]
+    public async Task ARecordReplacedByAConcurrentStoreIsNeverReportedAsTampering()
+    {
+        var backend = Backend();
+        backend.Store(new byte[100]);
+        using var stop = new CancellationTokenSource();
+        var writer = Task.Run(() =>
+        {
+            for (var i = 0; i < 400 && !stop.IsCancellationRequested; i++)
+            {
+                backend.Store(new byte[100 + (i % 7)]);
+            }
+        });
+
+        var failures = new List<Exception>();
+        while (!writer.IsCompleted)
+        {
+            try
+            {
+                Assert.InRange(backend.Load()!.Length, 100, 106);
+            }
+            catch (Exception ex)
+            {
+                failures.Add(ex);
+                stop.Cancel();
+            }
+        }
+
+        await writer;
+        Assert.Empty(failures);
+    }
+
+    [Fact]
     public void ASymbolicLinkAtTheStatePathIsTampering()
     {
         Directory.CreateDirectory(Dir());

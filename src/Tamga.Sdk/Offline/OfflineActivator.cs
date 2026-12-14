@@ -248,9 +248,12 @@ public sealed partial class OfflineActivator
             var (state, _) = Load();
             if (state.Installed is not { } installed)
             {
-                return state.Receipts.Count > 0
-                    ? Show(OfflineRequestKind.Deactivate, state.Receipts[^1].Text)
-                    : throw new StateMissingException("There is no installed bundle to deactivate.");
+                if (state.Receipts.Count == 0)
+                {
+                    throw new StateMissingException("There is no installed bundle to deactivate.");
+                }
+
+                return Show(OfflineRequestKind.Deactivate, FreshReceipts(state, SystemNow()).Receipts[^1].Text);
             }
 
             if (state.Receipts.Count >= OfflineStateRecord.MaxReceipts)
@@ -277,7 +280,12 @@ public sealed partial class OfflineActivator
         lock (_gate)
         {
             var (state, _) = Load();
-            return [.. state.Receipts.Select(r => new OfflineDeactivationReceipt(Show(OfflineRequestKind.Deactivate, r.Text), r.Jti, Guid.Parse(r.LicenseId), Guid.Parse(r.MachineId)))];
+            return [.. FreshReceipts(state, SystemNow()).Receipts.Select(r => new OfflineDeactivationReceipt(
+                Show(OfflineRequestKind.Deactivate, r.Text),
+                r.Jti,
+                Guid.Parse(r.LicenseId),
+                Guid.Parse(r.MachineId),
+                DateTimeOffset.FromUnixTimeSeconds(r.Created)))];
         }
     }
 
@@ -294,6 +302,24 @@ public sealed partial class OfflineActivator
                 Save(state with { Receipts = kept }, resetMark: false);
             }
         }
+    }
+
+    // A receipt shown again after a week is made anew (the server refuses a request older than 30 days, so a stale one must
+    // never be handed out): fresh nonce and time, the same jti, licence and machine. The replacement is stored before it is
+    // returned. Pending activate and renew requests are deliberately not made anew: a bundle for their nonce may be on its way.
+    private OfflineStateRecord FreshReceipts(OfflineStateRecord state, long now)
+    {
+        if (!state.Receipts.Any(r => now - r.Created > OfflineStateRecord.ReceiptMaxAgeSeconds))
+        {
+            return state;
+        }
+
+        var renewed = state.Receipts.Select(r => now - r.Created > OfflineStateRecord.ReceiptMaxAgeSeconds
+            ? new StoredOfflineReceipt(r.Jti, OfflineRequestBuilder.Build(Fields(OfflineRequestKind.Deactivate, r.LicenseId, r.MachineId, new OfflineMachineInfo(), now)).Text, r.LicenseId, r.MachineId, now)
+            : r).ToList();
+        var next = state with { Receipts = renewed };
+        Save(next, resetMark: false);
+        return next;
     }
 
     private static (string Value, string Scheme, string? Source) FingerprintParts(OfflineConfig config)

@@ -53,4 +53,5 @@ public sealed record OfflineStatus(OfflineStatusState State, OfflineRequestKind?
 /// <param name="Jti">The id of the bundle the receipt released; it keys <see cref="OfflineActivator.ClearDeactivationReceipt"/>.</param>
 /// <param name="LicenseId">The licence the released bundle was for.</param>
 /// <param name="MachineId">The machine (seat) being released.</param>
-public sealed record OfflineDeactivationReceipt(OfflineRequest Request, string Jti, Guid LicenseId, Guid MachineId);
+/// <param name="CreatedAt">When this receipt was made. A receipt shown again after more than 7 days is made anew (fresh nonce and time, same <paramref name="Jti"/>), because the server refuses a request older than 30 days.</param>
+public sealed record OfflineDeactivationReceipt(OfflineRequest Request, string Jti, Guid LicenseId, Guid MachineId, DateTimeOffset CreatedAt);

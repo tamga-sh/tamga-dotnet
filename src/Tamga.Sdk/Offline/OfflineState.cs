@@ -25,6 +25,8 @@ internal sealed record OfflineStateRecord
     internal const int MaxTombstones = 16;
     internal const int MaxReceipts = 16;
     internal const long PendingMaxAgeSeconds = 30L * 24 * 3600;
+    internal const long PendingFutureSlackSeconds = 300;
+    internal const long ReceiptMaxAgeSeconds = 7L * 24 * 3600;
 
     public PendingOfflineRequest? Pending { get; init; }
 
@@ -38,9 +40,12 @@ internal sealed record OfflineStateRecord
 
     public ulong Writes { get; init; }
 
-    /// <summary>The pending request, unless it has waited longer than the server accepts one for (30 days).</summary>
+    /// <summary>
+    /// The pending request, unless it has waited longer than the server accepts one for (30 days) or was made more than
+    /// 300 seconds ahead of <paramref name="now"/> (a clock that ran ahead must not leave a request that blocks every later import).
+    /// </summary>
     public PendingOfflineRequest? LivePending(long now) =>
-        Pending is { } pending && now - pending.Created <= PendingMaxAgeSeconds ? pending : null;
+        Pending is { } pending && now - pending.Created <= PendingMaxAgeSeconds && pending.Created - now <= PendingFutureSlackSeconds ? pending : null;
 
     public OfflineStateRecord WithTombstone(string jti)
     {

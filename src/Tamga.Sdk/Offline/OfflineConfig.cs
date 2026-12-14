@@ -8,6 +8,9 @@ namespace Tamga.Sdk.Offline;
 /// <remarks>
 /// The licence key never appears in <see cref="ToString"/>, in any exception, or in a log line of this module.
 /// Read it from an environment variable, a prompt or a secret store, never from a command-line flag.
+/// A licence key that is mistyped or set for another licence cannot be told apart from a damaged state record: the sealed
+/// state then fails to open and reads as <see cref="StateTamperedException"/>, and starting a new activation recovers from
+/// it (<see cref="OfflineActivator.CreateRequest"/>), so check the key before blaming the disk.
 /// </remarks>
 public sealed class OfflineConfig
 {
