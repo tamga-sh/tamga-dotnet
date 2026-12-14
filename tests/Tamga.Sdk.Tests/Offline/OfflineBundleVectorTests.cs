@@ -68,6 +68,18 @@ public sealed class OfflineBundleVectorTests
         Assert.Equal((long?)meta["exp"], opened.ExpiresAt);
     }
 
+    // Vectors whose signature verifies and whose payload is then malformed: only these may say why.
+    private static readonly HashSet<string> PostSignatureShape =
+    [
+        "data_id_differs_from_jti",
+        "wrong_data_type",
+        "signed_enc_is_not_base64",
+        "signed_negative_iat",
+        "signed_exp_not_after_iat",
+        "signed_nonce_not_canonical",
+        "signed_digest_not_lower_hex",
+    ];
+
     [Theory]
     [MemberData(nameof(RefusedCases))]
     public void ARefusedVectorIsOneOpaqueError(string name)
@@ -77,23 +89,21 @@ public sealed class OfflineBundleVectorTests
         var ex = Assert.ThrowsAny<OfflineActivationException>(() => OfflineBundleReader.Open((string)vector["bundle"]!, Keys(vector), liveKeysOnly: true));
 
         Assert.Equal((string)vector["expect"]!, ex.Code);
+        var bare = new OfflineBundleInvalidException().Message;
+        if (PostSignatureShape.Contains(name))
+        {
+            Assert.NotEqual(bare, ex.Message);
+        }
+        else
+        {
+            // At or before the signature check nothing may be learned from the message (A9, A24).
+            Assert.Equal(bare, ex.Message);
+        }
     }
 
-    [Theory]
-    [InlineData("wrong_context_licence_file")]
-    [InlineData("tampered_signature")]
-    [InlineData("signed_by_a_key_not_in_the_set")]
-    [InlineData("over_1_mib_text")]
-    [InlineData("wrong_alg_empty")]
-    [InlineData("wrong_armour")]
-    public void EveryFailureBeforeTheSignatureHoldsHasTheSameMessage(string name)
-    {
-        var vector = Case(name);
-
-        var ex = Assert.ThrowsAny<OfflineActivationException>(() => OfflineBundleReader.Open((string)vector["bundle"]!, Keys(vector), liveKeysOnly: true));
-
-        Assert.Equal(new OfflineBundleInvalidException().Message, ex.Message);
-    }
+    [Fact]
+    public void EveryPostSignatureVectorIsARealVector() =>
+        Assert.All(PostSignatureShape, n => Assert.Contains(n, Cases.Select(c => (string)c!["name"]!)));
 
     [Fact]
     public void ARetiredKeyOpensAnInstalledBundleButNotAFreshOne()
