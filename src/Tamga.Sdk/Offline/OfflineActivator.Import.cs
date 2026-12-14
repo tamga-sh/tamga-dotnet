@@ -86,38 +86,45 @@ public sealed partial class OfflineActivator
     {
         lock (_gate)
         {
-            var now = SystemNow();
-            var (state, found) = Load();
-            if (!found || state.Installed is not { } installed)
-            {
-                throw new StateMissingException("There is no installed offline bundle.");
-            }
-
-            RejectRevoked(state);
-            var trusted = TrustedNow(state, now);
-            var payload = OfflineBundleReader.Open(installed.Bundle, _config.TrustedKeys, liveKeysOnly: false);
-            CheckIdentity(payload);
-            if (payload.IssuedAt > trusted + BundleIssuedSkewSeconds)
-            {
-                throw new FileNotYetValidException(payload.IssuedAt);
-            }
-
-            var kind = payload.Kind == "renew" ? OfflineRequestKind.Renew : OfflineRequestKind.Activate;
-            var verified = VerifyFiles(payload, kind, trusted);
-            _memoHighWater = Math.Max(_memoHighWater, now);
-            if (now >= state.HighWater + HighWaterPersistSeconds)
-            {
-                PersistHighWater(installed.Jti, now);
-            }
-
-            return verified;
+            return VerifyRecord(retry: true);
         }
+    }
+
+    private VerifiedOffline VerifyRecord(bool retry)
+    {
+        var now = SystemNow();
+        var (state, found) = Load();
+        if (!found || state.Installed is not { } installed)
+        {
+            throw new StateMissingException("There is no installed offline bundle.");
+        }
+
+        RejectRevoked(state);
+        var trusted = TrustedNow(state, now);
+        var payload = OfflineBundleReader.Open(installed.Bundle, _config.TrustedKeys, liveKeysOnly: false);
+        CheckIdentity(payload);
+        if (payload.IssuedAt > trusted + BundleIssuedSkewSeconds)
+        {
+            throw new FileNotYetValidException(payload.IssuedAt);
+        }
+
+        var kind = payload.Kind == "renew" ? OfflineRequestKind.Renew : OfflineRequestKind.Activate;
+        var verified = VerifyFiles(payload, kind, trusted);
+        _memoHighWater = Math.Max(_memoHighWater, now);
+        if (now >= state.HighWater + HighWaterPersistSeconds && !PersistHighWater(installed.Jti, now))
+        {
+            // Another activator renewed the bundle while this one was being verified: what was verified is no longer the
+            // installed bundle. Once more, from the fresh record; a second change is not chased.
+            return retry ? VerifyRecord(retry: false) : throw new StateMissingException("The installed bundle changed while it was being verified.");
+        }
+
+        return verified;
     }
 
     // The verification above took a while and ran without the store lock, so the record may have changed under it (a
     // deactivation in another process, say). It is never written back as it was loaded: under the lock it is read again, and only
     // its time mark is raised.
-    private void PersistHighWater(string jti, long now)
+    private bool PersistHighWater(string jti, long now)
     {
         using var storeLock = _backend.AcquireLock();
         var (fresh, _) = Load();
@@ -126,15 +133,22 @@ public sealed partial class OfflineActivator
             throw new OfflineBundleRevokedException();
         }
 
-        if (fresh.Installed is not { } current || !string.Equals(current.Jti, jti, StringComparison.Ordinal))
+        if (fresh.Installed is not { } current)
         {
-            throw new StateMissingException("The installed bundle changed while it was being verified.");
+            throw new StateMissingException("The installed bundle was removed while it was being verified.");
+        }
+
+        if (!string.Equals(current.Jti, jti, StringComparison.Ordinal))
+        {
+            return false;
         }
 
         if (fresh.HighWater < now)
         {
             Save(fresh with { HighWater = now }, resetMark: false);
         }
+
+        return true;
     }
 
     private void CheckIdentity(OfflineBundlePayload payload)

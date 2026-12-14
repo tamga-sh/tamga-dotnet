@@ -69,18 +69,40 @@ public sealed class OfflineStoreSafetyTests : IDisposable
         Assert.Equal(OfflineHarness.Start + 60, state.HighWater);
     }
 
+    private static string Renew(OfflineHarness h)
+    {
+        var other = Second(h);
+        var request = other.CreateRequest(OfflineRequestKind.Renew);
+        h.Clock.Unix += 1;
+        return other.ImportBundle(h.Answer(request)).Bundle.Jti;
+    }
+
     [Fact]
-    public void ABundleReplacedUnderAVerificationIsRefused()
+    public void ABundleRenewedUnderAVerificationIsVerifiedOnceMoreAndItsResultReported()
+    {
+        var h = new OfflineHarness();
+        h.Activate();
+        h.Clock.Unix += 60;
+        var renewed = string.Empty;
+        h.Backend.BeforeLock = () => renewed = Renew(h);
+
+        var verified = h.Activator.VerifyInstalled();
+
+        Assert.NotEmpty(renewed);
+        Assert.Equal(renewed, verified.Bundle.Jti);
+    }
+
+    [Fact]
+    public void ASecondRenewalUnderTheRetryIsNotChased()
     {
         var h = new OfflineHarness();
         h.Activate();
         h.Clock.Unix += 60;
         h.Backend.BeforeLock = () =>
         {
-            var other = Second(h);
-            var request = other.CreateRequest(OfflineRequestKind.Renew);
-            h.Clock.Unix += 1;
-            other.ImportBundle(h.Answer(request));
+            Renew(h);
+            h.Clock.Unix += 100;
+            h.Backend.BeforeLock = () => Renew(h);
         };
 
         Assert.Throws<StateMissingException>(() => h.Activator.VerifyInstalled());
