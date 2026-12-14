@@ -84,6 +84,15 @@ public sealed class FileOfflineStateBackend : IOfflineStateBackend
     /// <summary>Runs between <see cref="Load"/>'s look at the path and its open: where a test lets a writer replace the file.</summary>
     internal Action? AfterLook { get; init; }
 
+    /// <summary>Asks whether an empty entry is a regular file (default: the tar writer's typing). A seam for tests.</summary>
+    internal Func<string, bool>? TypeProbe { get; init; }
+
+    /// <summary>Opens the state file for reading (default: a shared read-only open). A seam for tests of an I/O failure on open.</summary>
+    internal Func<string, SafeFileHandle>? Opener { get; init; }
+
+    private static SafeFileHandle OpenForRead(string path) =>
+        File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, FileOptions.SequentialScan);
+
     /// <summary>The path of the state file.</summary>
     public string StatePath => Path.Combine(_directory, StateFileName);
 
@@ -136,7 +145,7 @@ public sealed class FileOfflineStateBackend : IOfflineStateBackend
     public byte[]? Load()
     {
         var info = new FileInfo(StatePath);
-        switch (Entry.KindOf(info))
+        switch (Entry.KindOf(info, TypeProbe, Opener))
         {
             case EntryKind.Missing:
                 return null;
@@ -151,7 +160,7 @@ public sealed class FileOfflineStateBackend : IOfflineStateBackend
         // concurrent Store legitimately renamed over the record in between is read, not reported as tampering. (FileShare.Delete
         // lets a writer's rename replace the file while this handle is open on Windows.)
         AfterLook?.Invoke();
-        using var handle = File.OpenHandle(StatePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, FileOptions.SequentialScan);
+        using var handle = (Opener ?? OpenForRead)(StatePath);
         using var stream = new FileStream(handle, FileAccess.Read, bufferSize: 1, isAsync: false);
         RequireSeekable(stream, () => new StateTamperedException("the state path is not a regular file"));
 
@@ -179,7 +188,7 @@ public sealed class FileOfflineStateBackend : IOfflineStateBackend
         CreateDirectory();
         // A symbolic link at the path is replaced by the rename below (the link itself, never its target), which is how a
         // planted one is recovered from. A directory or any other entry that is not a file is never touched.
-        if (Entry.KindOf(new FileInfo(StatePath)) is EntryKind.Directory or EntryKind.Other)
+        if (Entry.KindOf(new FileInfo(StatePath), TypeProbe, Opener) is EntryKind.Directory or EntryKind.Other)
         {
             throw new IOException($"The offline state path {StatePath} is not a file. Remove it and try again: this SDK never deletes it.");
         }
@@ -367,7 +376,7 @@ public sealed class FileOfflineStateBackend : IOfflineStateBackend
             foreach (var path in Directory.EnumerateFiles(_directory, TempPrefix + "*" + TempSuffix))
             {
                 var info = new FileInfo(path);
-                if (now - info.LastWriteTimeUtc >= StaleTempAge && Entry.KindOf(info) == EntryKind.Regular)
+                if (now - info.LastWriteTimeUtc >= StaleTempAge && Entry.KindOf(info, TypeProbe, Opener) == EntryKind.Regular)
                 {
                     TryDelete(path);
                 }
@@ -401,11 +410,12 @@ public sealed class FileOfflineStateBackend : IOfflineStateBackend
     private static class Entry
     {
         private const int GenericIoError = unchecked((int)0x80131620);
+        private const int NoSuchDeviceOrAddress = 6;
 
         // What is at the path, without following a link. A missing path (and a link to nothing is not missing) reads as
         // attributes -1. Only a symbolic link or a junction counts as a link (LinkTarget): a cloud placeholder or another
         // reparse point that Windows resolves itself is a file like any other.
-        public static EntryKind KindOf(FileInfo info)
+        public static EntryKind KindOf(FileInfo info, Func<string, bool>? typeProbe = null, Func<string, SafeFileHandle>? open = null)
         {
             var attributes = info.Attributes;
             if (attributes == (FileAttributes)(-1))
@@ -425,28 +435,31 @@ public sealed class FileOfflineStateBackend : IOfflineStateBackend
 
             // A pipe, socket or device reports no size; so does an empty file. Only then is the type asked of the tar writer,
             // which looks at the entry (lstat) without opening it, so a pipe cannot block the caller.
-            return info.Length > 0 || IsRegularByTar(info.FullName) ? EntryKind.Regular : EntryKind.Other;
+            return info.Length > 0 || IsRegular(info.FullName, typeProbe ?? IsRegularByTar, open ?? OpenForProbe) ? EntryKind.Regular : EntryKind.Other;
         }
 
-        private static bool IsRegularByTar(string path)
+        // A failure to find out is not an answer: only an entry confirmed to be a socket or the like is "not regular" (which the
+        // caller reports as damage and answers with a recovery that replaces the record). Any other I/O failure propagates as the
+        // IOException it is, so a flaky mount can never be taken for tampering.
+        private static bool IsRegular(string path, Func<string, bool> typeProbe, Func<string, SafeFileHandle> open)
         {
             try
             {
-                using var archive = new MemoryStream();
-                using (var writer = new TarWriter(archive, TarEntryFormat.Ustar, leaveOpen: true))
-                {
-                    writer.WriteEntry(path, "entry");
-                }
-
-                archive.Position = 0;
-                using var reader = new TarReader(archive);
-                return reader.GetNextEntry()?.EntryType == TarEntryType.RegularFile;
+                return typeProbe(path);
             }
             catch (IOException ex) when (ex.HResult == GenericIoError)
             {
                 // The writer refuses a socket (or another entry type it cannot archive) with a plain IOException; a failure to open
-                // a file carries the operating system's own code instead.
-                return false;
+                // a file carries the operating system's own code instead. Ask the file system itself: opening a socket is ENXIO.
+                try
+                {
+                    using var handle = open(path);
+                    return true;
+                }
+                catch (IOException probe) when (probe.HResult == NoSuchDeviceOrAddress)
+                {
+                    return false;
+                }
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
@@ -454,6 +467,21 @@ public sealed class FileOfflineStateBackend : IOfflineStateBackend
                 // So any other failure to open (a lock held by another handle, a permission) means there is a file there.
                 return true;
             }
+        }
+
+        private static SafeFileHandle OpenForProbe(string path) => File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+
+        private static bool IsRegularByTar(string path)
+        {
+            using var archive = new MemoryStream();
+            using (var writer = new TarWriter(archive, TarEntryFormat.Ustar, leaveOpen: true))
+            {
+                writer.WriteEntry(path, "entry");
+            }
+
+            archive.Position = 0;
+            using var reader = new TarReader(archive);
+            return reader.GetNextEntry()?.EntryType == TarEntryType.RegularFile;
         }
     }
 }

@@ -140,6 +140,95 @@ public sealed class FileOfflineStateBackendHardeningTests : IDisposable
         Assert.True(File.GetAttributes(path) != (FileAttributes)(-1));
     }
 
+    private static readonly IOException GenericIo = new("not supported for tar archiving", unchecked((int)0x80131620));
+
+    [Fact]
+    public void ARegularStateFileThatFailsToOpenIsAnIoErrorNeverDamage()
+    {
+        var dir = Dir("flaky-open");
+        var writer = new FileOfflineStateBackend(dir);
+        writer.Store([1, 2, 3]);
+        var flaky = new FileOfflineStateBackend(dir, TimeProvider.System, _ => { }, () => false) { Opener = _ => throw new IOException("network mount dropped", 5) };
+
+        var ex = Assert.Throws<IOException>(() => flaky.Load());
+
+        Assert.IsNotType<StateTamperedException>(ex);
+        Assert.Equal([1, 2, 3], writer.Load());
+    }
+
+    [Fact]
+    public void AnInstalledRecordIsNeverReplacedByTheRecoveryWhenTheOpenFailsWithAnIoError()
+    {
+        var dir = Dir("flaky-recovery");
+        var failing = false;
+        var h = new OfflineHarness(configure: c => new OfflineConfig
+        {
+            AccountId = c.AccountId,
+            ProductId = c.ProductId,
+            LicenseKey = c.LicenseKey,
+            Fingerprint = c.Fingerprint,
+            TrustedKeys = c.TrustedKeys,
+            TimeProvider = c.TimeProvider,
+            State = new FileOfflineStateBackend(dir, TimeProvider.System, _ => { }, () => false)
+            {
+                Opener = path => failing
+                    ? throw new IOException("network mount dropped", 5)
+                    : File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete),
+            },
+        });
+        h.Activate();
+        var before = File.ReadAllBytes(Path.Combine(dir, FileOfflineStateBackend.StateFileName));
+        failing = true;
+
+        var ex = Assert.Throws<IOException>(() => h.Activator.CreateRequest(OfflineRequestKind.Activate));
+
+        Assert.IsNotType<StateTamperedException>(ex);
+        Assert.Equal(before, File.ReadAllBytes(Path.Combine(dir, FileOfflineStateBackend.StateFileName)));
+    }
+
+    [Fact]
+    public void AnEmptyRegularFileWhoseTypeCannotBeAskedAndWhoseOpenFailsIsAnIoErrorNeverDamage()
+    {
+        var dir = Dir("empty-flaky");
+        Directory.CreateDirectory(dir);
+        File.WriteAllBytes(Path.Combine(dir, FileOfflineStateBackend.StateFileName), []);
+        var backend = new FileOfflineStateBackend(dir, TimeProvider.System, _ => { }, () => false)
+        {
+            TypeProbe = _ => throw GenericIo,
+            Opener = _ => throw new IOException("network mount dropped", 5),
+        };
+
+        var ex = Assert.Throws<IOException>(() => backend.Load());
+
+        Assert.IsNotType<StateTamperedException>(ex);
+    }
+
+    [Fact]
+    public void AnEmptyRegularFileWhoseTypeCannotBeAskedButOpensIsStillARegularFile()
+    {
+        var dir = Dir("empty-opens");
+        Directory.CreateDirectory(dir);
+        File.WriteAllBytes(Path.Combine(dir, FileOfflineStateBackend.StateFileName), []);
+        var backend = new FileOfflineStateBackend(dir, TimeProvider.System, _ => { }, () => false) { TypeProbe = _ => throw GenericIo };
+
+        Assert.Empty(backend.Load()!);
+    }
+
+    [Fact]
+    public void AnEntryThatTheFileSystemReportsAsNotOpenableIsDamage()
+    {
+        var dir = Dir("empty-enxio");
+        Directory.CreateDirectory(dir);
+        File.WriteAllBytes(Path.Combine(dir, FileOfflineStateBackend.StateFileName), []);
+        var backend = new FileOfflineStateBackend(dir, TimeProvider.System, _ => { }, () => false)
+        {
+            TypeProbe = _ => throw GenericIo,
+            Opener = _ => throw new IOException("No such device or address", 6),
+        };
+
+        Assert.Throws<StateTamperedException>(() => backend.Load());
+    }
+
     [Fact]
     public void ARecordReplacedBetweenTheLookAndTheOpenIsReadNotReportedAsTampering()
     {
