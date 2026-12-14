@@ -236,4 +236,47 @@ public sealed class OfflineReceiptResilienceTests
             }
         }
     }
+
+    [Fact]
+    public void ARequestMadeByAnotherActivatorWhileTheLockWasWaitedForIsReturnedNotReplaced()
+    {
+        var h = new OfflineHarness();
+        var other = string.Empty;
+        h.Backend.BeforeLock = () => other = new OfflineActivator(h.Config).CreateRequest(OfflineRequestKind.Activate).Text;
+
+        var mine = h.Activator.CreateRequest(OfflineRequestKind.Activate);
+
+        Assert.Equal(other, mine.Text);
+        Assert.Equal(other, h.Peek().Pending!.Text);
+    }
+
+    [Fact]
+    public void ADeactivationDoneByAnotherActivatorWhileTheLockWasWaitedForIsShownAgainNotRepeated()
+    {
+        var h = new OfflineHarness();
+        h.Activate();
+        var other = string.Empty;
+        h.Backend.BeforeLock = () => other = new OfflineActivator(h.Config).CreateDeactivationReceipt().Text;
+
+        var mine = h.Activator.CreateDeactivationReceipt();
+
+        Assert.Equal(other, mine.Text);
+        Assert.Single(h.Peek().Receipts);
+    }
+
+    [Fact]
+    public void TheReceiptLimitIsCheckedAgainOnceTheLockIsHeld()
+    {
+        var h = new OfflineHarness();
+        h.Activate();
+        var jti = h.Peek().Installed!.Jti;
+        h.Backend.BeforeLock = () => h.Seed(h.Peek() with
+        {
+            Receipts = [.. Enumerable.Range(0, OfflineStateRecord.MaxReceipts).Select(i => new StoredOfflineReceipt($"r{i}", "text", Guid.NewGuid().ToString("D"), Guid.NewGuid().ToString("D"), OfflineHarness.Start))],
+        });
+
+        Assert.Throws<OfflineReceiptLimitException>(() => h.Activator.CreateDeactivationReceipt());
+
+        Assert.Equal(jti, h.Peek().Installed!.Jti);
+    }
 }
