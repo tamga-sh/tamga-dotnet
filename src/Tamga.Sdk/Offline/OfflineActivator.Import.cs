@@ -121,7 +121,11 @@ public sealed partial class OfflineActivator
     {
         using var storeLock = _backend.AcquireLock();
         var (fresh, _) = Load();
-        RejectRevoked(fresh);
+        if (fresh.HasTombstone(jti))
+        {
+            throw new OfflineBundleRevokedException();
+        }
+
         if (fresh.Installed is not { } current || !string.Equals(current.Jti, jti, StringComparison.Ordinal))
         {
             throw new StateMissingException("The installed bundle changed while it was being verified.");

@@ -158,6 +158,12 @@ public sealed partial class OfflineActivator
     {
         lock (_gate)
         {
+            // A call that finds nothing to change never takes the lock, so it never creates the state directory.
+            if (Load().State.Pending is null)
+            {
+                return;
+            }
+
             using var storeLock = _backend.AcquireLock();
             var (state, _) = Load();
             if (state.Pending is not null)
@@ -257,7 +263,7 @@ public sealed partial class OfflineActivator
                     throw new StateMissingException("There is no installed bundle to deactivate.");
                 }
 
-                return Show(OfflineRequestKind.Deactivate, FreshReceipts(state, SystemNow()).Receipts[^1].Text);
+                return Show(OfflineRequestKind.Deactivate, FreshReceipts(state, ReceiptClock(state)).Receipts[^1].Text);
             }
 
             if (state.Receipts.Count >= OfflineStateRecord.MaxReceipts)
@@ -283,9 +289,14 @@ public sealed partial class OfflineActivator
     {
         lock (_gate)
         {
-            using var storeLock = _backend.AcquireLock();
             var (state, _) = Load();
-            return [.. FreshReceipts(state, SystemNow()).Receipts.Select(r => new OfflineDeactivationReceipt(
+            var now = ReceiptClock(state);
+            if (state.Receipts.Any(r => IsStale(r, now)))
+            {
+                state = RemintUnderLock(now);
+            }
+
+            return [.. state.Receipts.Select(r => new OfflineDeactivationReceipt(
                 Show(OfflineRequestKind.Deactivate, r.Text),
                 r.Jti,
                 Guid.Parse(r.LicenseId),
@@ -300,6 +311,11 @@ public sealed partial class OfflineActivator
         ArgumentNullException.ThrowIfNull(jti);
         lock (_gate)
         {
+            if (!Load().State.Receipts.Any(r => r.Jti == jti))
+            {
+                return;
+            }
+
             using var storeLock = _backend.AcquireLock();
             var (state, _) = Load();
             var kept = state.Receipts.Where(r => r.Jti != jti).ToList();
@@ -322,22 +338,71 @@ public sealed partial class OfflineActivator
         }
     }
 
+    // The time a stored receipt is judged against: the system clock, never behind the highest time already seen. It does not throw
+    // on a rolled-back clock, since a receipt that is waiting for delivery must stay listable.
+    private long ReceiptClock(OfflineStateRecord state) => Math.Max(SystemNow(), Math.Max(state.HighWater, _memoHighWater));
+
+    // Re-reads the record under the store lock and re-mints what is stale there. A lock that cannot be taken is not fatal for a
+    // listing: the receipts are still shown, re-minted in memory.
+    private OfflineStateRecord RemintUnderLock(long now)
+    {
+        IDisposable? storeLock = null;
+        try
+        {
+            storeLock = _backend.AcquireLock();
+        }
+        catch (IOException)
+        {
+            // fall through: nothing can be persisted without the lock
+        }
+
+        using (storeLock)
+        {
+            var (fresh, _) = Load();
+            return FreshReceipts(fresh, now, persist: storeLock is not null);
+        }
+    }
+
     // A receipt shown again after a week (or dated ahead of the clock) is made anew (the server refuses a request older than 30 days, so a stale one must
     // never be handed out): fresh nonce and time, the same jti, licence and machine. The replacement is stored before it is
-    // returned. Pending activate and renew requests are deliberately not made anew: a bundle for their nonce may be on its way.
-    private OfflineStateRecord FreshReceipts(OfflineStateRecord state, long now)
+    // returned, but a store that fails does not hide the receipt: it is returned as made, and kept in memory so that the next call
+    // does not make yet another one. Pending activate and renew requests are deliberately not made anew: a bundle for their nonce may be on its way.
+    private OfflineStateRecord FreshReceipts(OfflineStateRecord state, long now, bool persist = true)
     {
         if (!state.Receipts.Any(r => IsStale(r, now)))
         {
             return state;
         }
 
-        var renewed = state.Receipts.Select(r => IsStale(r, now)
-            ? new StoredOfflineReceipt(r.Jti, OfflineRequestBuilder.Build(Fields(OfflineRequestKind.Deactivate, r.LicenseId, r.MachineId, new OfflineMachineInfo(), now)).Text, r.LicenseId, r.MachineId, now)
-            : r).ToList();
+        var renewed = state.Receipts.Select(r => IsStale(r, now) ? Reminted(r, now) : r).ToList();
         var next = state with { Receipts = renewed };
-        Save(next, resetMark: false);
+        if (!persist)
+        {
+            return next;
+        }
+
+        try
+        {
+            Save(next, resetMark: false);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Returned as made; the next call finds it in _reminted.
+        }
+
         return next;
+    }
+
+    private StoredOfflineReceipt Reminted(StoredOfflineReceipt stale, long now)
+    {
+        if (_reminted.TryGetValue(stale.Jti, out var made) && !IsStale(made, now))
+        {
+            return made;
+        }
+
+        made = new StoredOfflineReceipt(stale.Jti, OfflineRequestBuilder.Build(Fields(OfflineRequestKind.Deactivate, stale.LicenseId, stale.MachineId, new OfflineMachineInfo(), now)).Text, stale.LicenseId, stale.MachineId, now);
+        _reminted[stale.Jti] = made;
+        return made;
     }
 
     private static (string Value, string Scheme, string? Source) FingerprintParts(OfflineConfig config)
@@ -387,6 +452,8 @@ public sealed partial class OfflineActivator
         text,
         OfflineRequestBuilder.FileName(kind, _fingerprint),
         _pageBaseUrl is null ? null : $"{_pageBaseUrl}/{_accountId}/activate#r={text}");
+
+    private readonly Dictionary<string, StoredOfflineReceipt> _reminted = [];
 
     private long SystemNow() => _time.GetUtcNow().ToUnixTimeSeconds();
 

@@ -24,15 +24,30 @@ internal sealed class ProbeBackend : IOfflineStateBackend
     /// <summary>Runs (once) just before the next lock is taken: where a test interleaves another writer.</summary>
     public Action? BeforeLock { get; set; }
 
+    /// <summary>How many times the lock was taken.</summary>
+    public int Locks { get; private set; }
+
+    /// <summary>Makes taking the lock fail, the way a stuck lock file does.</summary>
+    public bool FailLock { get; set; }
+
+    /// <summary>Makes the record read as absent, as if it vanished under the caller.</summary>
+    public bool HideRecord { get; set; }
+
     public IDisposable AcquireLock()
     {
+        if (FailLock)
+        {
+            throw new IOException("the lock stayed taken");
+        }
+
+        Locks++;
         var hook = BeforeLock;
         BeforeLock = null;
         hook?.Invoke();
         return Inner.AcquireLock();
     }
 
-    public byte[]? Load() => Inner.Load();
+    public byte[]? Load() => HideRecord ? null : Inner.Load();
 
     public void Store(byte[] data)
     {
