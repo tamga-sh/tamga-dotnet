@@ -27,6 +27,14 @@ namespace Tamga.Sdk.Offline;
 /// tampering. Managed .NET cannot open a path without following links or without blocking, so a named pipe planted at the
 /// path can still block a <see cref="Load"/>; the directory this backend owns is private (0700) for that reason.
 /// </para>
+/// <para>
+/// <see cref="AcquireLock"/> holds an exclusive lock on <c>offline-state.lock</c> for as long as its handle lives (an open file
+/// with no sharing, plus a byte lock where the platform has one), so nothing is left behind by a crash and there is no stale
+/// lock to break. A lock that stays taken for 10 seconds is an <see cref="IOException"/>. Two cautions: .NET switches the
+/// open-file lock off when the environment variable <c>DOTNET_SYSTEM_IO_DISABLEFILELOCKING</c> is set, and a network or FUSE file
+/// system that cannot lock gives no exclusion (the byte lock fails loudly on most; the open-file lock on macOS does not). Put the
+/// state directory on a local disk.
+/// </para>
 /// </remarks>
 public sealed class FileOfflineStateBackend : IOfflineStateBackend
 {
@@ -71,6 +79,9 @@ public sealed class FileOfflineStateBackend : IOfflineStateBackend
     }
 
     internal TimeSpan LockWait { get; init; } = DefaultLockTimeout;
+
+    /// <summary>Runs between <see cref="Load"/>'s look at the path and its open: where a test lets a writer replace the file.</summary>
+    internal Action? AfterLook { get; init; }
 
     /// <summary>The path of the state file.</summary>
     public string StatePath => Path.Combine(_directory, StateFileName);
@@ -136,9 +147,13 @@ public sealed class FileOfflineStateBackend : IOfflineStateBackend
 
         // The path was judged above only to refuse what must never be opened (a link, a directory, a pipe, a device).
         // Everything after is judged on the opened handle alone: the earlier look is never compared with it, so a file that a
-        // concurrent Store legitimately renamed over the record in between is read, not reported as tampering.
+        // concurrent Store legitimately renamed over the record in between is read, not reported as tampering. (FileShare.Delete
+        // lets a writer's rename replace the file while this handle is open on Windows.)
+        AfterLook?.Invoke();
         using var handle = File.OpenHandle(StatePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, FileOptions.SequentialScan);
         using var stream = new FileStream(handle, FileAccess.Read, bufferSize: 1, isAsync: false);
+        RequireSeekable(stream, () => new StateTamperedException("the state path is not a regular file"));
+
         using var record = new MemoryStream();
         var chunk = new byte[8192];
         int read;
@@ -190,45 +205,78 @@ public sealed class FileOfflineStateBackend : IOfflineStateBackend
         var deadline = Stopwatch.GetTimestamp() + (long)(Stopwatch.Frequency * LockWait.TotalSeconds);
         while (true)
         {
-            RequireRegularLockFile(path);
+            RequireNotLinkOrDirectory(path);
+            FileStream? stream = null;
             try
             {
-                var stream = OpenLockFile(path);
+                // Everything about the lock file is judged on this one handle: opening and closing the path anywhere else while
+                // a lock is held would, on POSIX, drop the byte locks this process holds on it.
+                stream = OpenLockFile(path);
+                RequireSeekable(stream, () => new IOException(NotRegularLockFile(path)));
+
                 try
                 {
-                    // Opening with no sharing is the cross-process lock; locking the byte as well makes a file system that
-                    // cannot lock at all fail here, loudly, instead of silently leaving the store unprotected.
-                    RequireRegularLockFile(path);
                     _lockByte(stream);
-                    return stream;
                 }
-                catch (Exception ex) when (ex is IOException or NotSupportedException or PlatformNotSupportedException)
+                catch (IOException ex) when (!IsBusy(ex))
                 {
-                    stream.Dispose();
-                    throw new LockUnsupportedException($"The file system of {_directory} cannot lock {LockFileName}, so the offline state cannot be changed safely.", ex);
+                    // Not another holder: a file system that has no byte locks (or runs out of them). Failing closed beats
+                    // changing the record unprotected, and retrying would not help.
+                    throw new IOException($"The file system of {_directory} cannot lock {LockFileName}, so the offline state cannot be changed safely.", ex);
                 }
+
+                return stream;
             }
-            catch (IOException ex) when (ex is not LockUnsupportedException && Stopwatch.GetTimestamp() < deadline)
+            catch (Exception ex) when (IsBusy(ex))
             {
+                stream?.Dispose();
+                if (Stopwatch.GetTimestamp() >= deadline)
+                {
+                    throw new IOException($"The offline state lock {path} stayed taken for {LockWait.TotalSeconds} seconds.", ex);
+                }
+
                 _sleep(LockRetryDelay);
             }
-            catch (IOException ex) when (ex is not LockUnsupportedException)
+            catch (Exception ex) when (ex is NotSupportedException or PlatformNotSupportedException)
             {
-                throw new IOException($"The offline state lock {path} stayed taken for {LockWait.TotalSeconds} seconds.", ex);
+                stream?.Dispose();
+                throw new IOException($"The file system of {_directory} cannot lock {LockFileName}, so the offline state cannot be changed safely.", ex);
+            }
+            catch
+            {
+                stream?.Dispose();
+                throw;
             }
         }
     }
 
+    // Another holder: the open with no sharing (flock on Unix, a sharing violation on Windows) or the byte lock (EAGAIN or EACCES)
+    // refused for now. Anything else is not worth waiting for.
+    private static bool IsBusy(Exception ex) => ex is IOException io && (io.HResult & 0xFFFF) is 11 or 13 or 32 or 33;
+
     // The lock file is the one thing in the state directory this SDK opens for writing without renaming over it, so it is held to
-    // the same rule as the record: a regular file, never a link that leads somewhere else (managed .NET cannot open without following
-    // one, so the path is judged before and after the open).
-    private static void RequireRegularLockFile(string path)
+    // the same rule as the record. Managed .NET cannot open without following a link, so a link or a directory is refused before the
+    // open; whether what was opened is a regular file is asked of the handle itself.
+    private static void RequireNotLinkOrDirectory(string path)
     {
-        if (Entry.KindOf(new FileInfo(path)) is EntryKind.Symlink or EntryKind.Directory or EntryKind.Other)
+        var info = new FileInfo(path);
+        if (info.LinkTarget is not null || (info.Attributes != (FileAttributes)(-1) && info.Attributes.HasFlag(FileAttributes.Directory)))
         {
-            throw new IOException($"The offline state lock path {path} is not a regular file. Remove it and try again: this SDK never deletes it.");
+            throw new IOException(NotRegularLockFile(path));
         }
     }
+
+    // What was opened, not what the path looked like a moment ago: a pipe, socket or device handle cannot seek.
+    internal static void RequireSeekable(FileStream stream, Func<Exception> refusal)
+    {
+        if (!stream.CanSeek)
+        {
+            throw refusal();
+        }
+    }
+
+    private static string NotRegularLockFile(string path) =>
+        $"The offline state lock path {path} is not a regular file. Remove it and try again: this SDK never deletes it.";
 
     // macOS has no byte-range lock on a FileStream; there the open with no sharing is the whole lock.
     private static void LockByte(FileStream stream)
@@ -308,7 +356,7 @@ public sealed class FileOfflineStateBackend : IOfflineStateBackend
             foreach (var path in Directory.EnumerateFiles(_directory, TempPrefix + "*" + TempSuffix))
             {
                 var info = new FileInfo(path);
-                if (info.Exists && info.LinkTarget is null && now - info.LastWriteTimeUtc >= StaleTempAge)
+                if (now - info.LastWriteTimeUtc >= StaleTempAge && Entry.KindOf(info) == EntryKind.Regular)
                 {
                     TryDelete(path);
                 }
@@ -330,8 +378,6 @@ public sealed class FileOfflineStateBackend : IOfflineStateBackend
         }
     }
 
-    private sealed class LockUnsupportedException(string message, Exception inner) : IOException(message, inner);
-
     private enum EntryKind
     {
         Missing,
@@ -343,8 +389,11 @@ public sealed class FileOfflineStateBackend : IOfflineStateBackend
 
     private static class Entry
     {
+        private const int GenericIoError = unchecked((int)0x80131620);
+
         // What is at the path, without following a link. A missing path (and a link to nothing is not missing) reads as
-        // attributes -1.
+        // attributes -1. Only a symbolic link or a junction counts as a link (LinkTarget): a cloud placeholder or another
+        // reparse point that Windows resolves itself is a file like any other.
         public static EntryKind KindOf(FileInfo info)
         {
             var attributes = info.Attributes;
@@ -353,7 +402,7 @@ public sealed class FileOfflineStateBackend : IOfflineStateBackend
                 return EntryKind.Missing;
             }
 
-            if (info.LinkTarget is not null || attributes.HasFlag(FileAttributes.ReparsePoint))
+            if (info.LinkTarget is not null)
             {
                 return EntryKind.Symlink;
             }
@@ -382,10 +431,16 @@ public sealed class FileOfflineStateBackend : IOfflineStateBackend
                 using var reader = new TarReader(archive);
                 return reader.GetNextEntry()?.EntryType == TarEntryType.RegularFile;
             }
+            catch (IOException ex) when (ex.HResult == GenericIoError)
+            {
+                // The writer refuses a socket (or another entry type it cannot archive) with a plain IOException; a failure to open
+                // a file carries the operating system's own code instead.
+                return false;
+            }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                // The writer only opens an entry that is a regular file; a pipe, socket or device is typed without being opened.
-                // So a failure to open (a lock held by another handle, a permission) means there is a file there.
+                // The writer only opens an entry it takes for a regular file; a pipe or device is typed without being opened.
+                // So any other failure to open (a lock held by another handle, a permission) means there is a file there.
                 return true;
             }
         }

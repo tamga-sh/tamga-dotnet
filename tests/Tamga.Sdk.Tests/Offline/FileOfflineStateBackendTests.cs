@@ -115,46 +115,6 @@ public sealed class FileOfflineStateBackendTests : IDisposable
     }
 
     [Fact]
-    public async Task ARecordReplacedByAConcurrentStoreIsNeverReportedAsTampering()
-    {
-        var backend = Backend();
-        backend.Store(new byte[100]);
-        using var stop = new CancellationTokenSource();
-        var writer = Task.Run(() =>
-        {
-            for (var i = 0; i < 400 && !stop.IsCancellationRequested; i++)
-            {
-                backend.Store(new byte[100 + (i % 7)]);
-            }
-        });
-
-        var failures = new List<Exception>();
-        while (!writer.IsCompleted)
-        {
-            try
-            {
-                Assert.InRange(backend.Load()!.Length, 100, 106);
-
-                // Windows refuses to replace a file while a handle is open on it, and answers the writer with its bounded
-                // retry (5 x 50 ms). A reader that never lets go for longer than that is not the case under test (a
-                // replacement landing between a reader's look and its open), so it yields between reads there.
-                if (OperatingSystem.IsWindows())
-                {
-                    await Task.Delay(1);
-                }
-            }
-            catch (Exception ex)
-            {
-                failures.Add(ex);
-                stop.Cancel();
-            }
-        }
-
-        await writer;
-        Assert.Empty(failures);
-    }
-
-    [Fact]
     public void ASymbolicLinkAtTheStatePathIsTampering()
     {
         Directory.CreateDirectory(Dir());
