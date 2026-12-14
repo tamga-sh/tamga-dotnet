@@ -17,7 +17,7 @@ public sealed class OfflineLockingTests
         h.Activate();
         h.Activator.CreateDeactivationReceipt();
         h.Clock.Unix += (8 * 24 * 3600) + 1;
-        h.Activate();
+        h.Activate(OfflineHarness.Machine(1));
         return h;
     }
 

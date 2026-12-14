@@ -10,7 +10,8 @@ public sealed partial class OfflineActivator
     /// <see cref="OfflineConfig.TrustedKeys"/> only; every failure up to here is one opaque
     /// <see cref="OfflineBundleInvalidException"/>), the account, product and fingerprint, revoked bundles, that the bundle
     /// answers the pending request, and for a renewal that it continues the installed bundle; then the clock and the
-    /// licence and machine files themselves.
+    /// licence and machine files themselves. A successful import also removes every pending deactivation receipt for the
+    /// bundle's machine, in the same locked write: that device is enabled again, so the receipt would be false.
     /// </summary>
     /// <remarks>
     /// The rollback check against the stored time mark is deliberately not applied: a fresh bundle signed by the issuer is better
@@ -64,6 +65,9 @@ public sealed partial class OfflineActivator
                 {
                     Installed = new InstalledOfflineBundle(payload.Canonical, payload.Jti, payload.LicenseId, payload.MachineId, payload.IssuedAt, payload.ExpiresAt ?? 0),
                     Pending = null,
+                    // A deactivation receipt says this device disabled itself; once it holds a bundle for the machine again that is
+                    // false, so the receipt must never reach the server. Receipts of other machines stay.
+                    Receipts = [.. state.Receipts.Where(r => !string.Equals(r.MachineId, payload.MachineId, StringComparison.Ordinal))],
                     HighWater = trusted,
                 },
                 resetMark: true);
