@@ -2,8 +2,8 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Tamga.Sdk.Checkout;
-using Tamga.Sdk.Models;
 using Tamga.Sdk.Crypto;
+using Tamga.Sdk.Models;
 
 namespace Tamga.Sdk.Offline;
 
