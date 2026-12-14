@@ -133,8 +133,10 @@ public sealed class StateMissingException : OfflineActivationException
     }
 }
 
-/// <summary>The offline configuration or a request input is not usable. Raised before anything is written.</summary>
+/// <summary>The offline configuration or a field of the request being built is not usable. Raised before anything is written.</summary>
 /// <remarks>
+/// This is the SDK-local name for a field failure; the wire code <c>OFFLINE_REQUEST_INVALID</c> belongs to the server's 400 and is
+/// never raised here (a request over the 1536-byte cap is <see cref="OfflineRequestTooLargeException"/>).
 /// Deliberately not an <see cref="OfflineVerificationException"/>: a caller that catches the verdicts of a licence check (expired,
 /// revoked, damaged state) must not swallow a programming or deployment mistake with them.
 /// </remarks>
@@ -145,6 +147,6 @@ public sealed class OfflineConfigurationException : ArgumentException
     {
     }
 
-    /// <summary>The stable, cross-SDK error name: <c>OFFLINE_CONFIG</c>.</summary>
-    public string Code => "OFFLINE_CONFIG";
+    /// <summary>The stable, cross-SDK error name: <c>OFFLINE_CONFIG_INVALID</c>.</summary>
+    public string Code => "OFFLINE_CONFIG_INVALID";
 }

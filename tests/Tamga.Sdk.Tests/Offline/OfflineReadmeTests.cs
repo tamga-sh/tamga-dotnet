@@ -60,7 +60,16 @@ public sealed partial class OfflineReadmeTests
     }
 
     // Codes of the licence-file layer and environment names the section mentions in passing.
-    private static readonly HashSet<string> KnownElsewhere = ["DOTNET_SYSTEM_IO_DISABLEFILELOCKING"];
+    // Server answers and wire codes the recovery table and the naming note refer to, and the licence-file layer's own names.
+    private static readonly HashSet<string> KnownElsewhere =
+    [
+        "DOTNET_SYSTEM_IO_DISABLEFILELOCKING",
+        "OFFLINE_REQUEST_EXPIRED",
+        "OFFLINE_REPLAY_EXPIRED",
+        "OFFLINE_REQUEST_INVALID",
+        "FILE_NOT_YET_VALID",
+        "FINGERPRINT_MISMATCH",
+    ];
 
     [Fact]
     public void EveryPublicOfflineExceptionIsCoveredByTheTable()
@@ -96,7 +105,7 @@ public sealed partial class OfflineReadmeTests
 
         Assert.IsAssignableFrom<ArgumentException>(ex);
         Assert.False(ex is OfflineVerificationException);
-        Assert.Equal("OFFLINE_CONFIG", ((OfflineConfigurationException)ex).Code);
+        Assert.Equal("OFFLINE_CONFIG_INVALID", ((OfflineConfigurationException)ex).Code);
     }
 
     [Fact]

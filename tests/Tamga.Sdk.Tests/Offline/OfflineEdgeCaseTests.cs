@@ -84,6 +84,17 @@ public sealed class OfflineEdgeCaseTests : IDisposable
     }
 
     [Fact]
+    public void AFieldFailureInARequestBeingBuiltIsNeverTheServersWireCode()
+    {
+        var field = Assert.Throws<OfflineConfigurationException>(() => OfflineRequestBuilder.Build(Fields(f => f with { Machine = new OfflineMachineInfo { Cores = -1 } })));
+        var unicode = Assert.Throws<OfflineConfigurationException>(() => OfflineRequestBuilder.Build(Fields(f => f with { Machine = new OfflineMachineInfo { Hostname = "a\ud800b" } })));
+
+        Assert.Equal("OFFLINE_CONFIG_INVALID", field.Code);
+        Assert.Equal("OFFLINE_CONFIG_INVALID", unicode.Code);
+        Assert.All([field.Code, unicode.Code], code => Assert.NotEqual("OFFLINE_REQUEST_INVALID", code));
+    }
+
+    [Fact]
     public void ARequiredLabelCannotBeMissingAndAnOptionalOneCan()
     {
         Assert.Throws<OfflineConfigurationException>(() => OfflineRequestBuilder.Build(Fields(f => f with { Scheme = null! })));
