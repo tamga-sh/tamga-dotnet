@@ -12,7 +12,7 @@ namespace Tamga.Sdk.Tests.Offline;
 /// <summary>Lock contention, odd entries at the state path and the one look-then-open race of the file backend.</summary>
 public sealed class FileOfflineStateBackendHardeningTests : IDisposable
 {
-    private const int Eagain = 11;
+    private static readonly int Eagain = OperatingSystem.IsMacOS() ? 35 : OperatingSystem.IsWindows() ? unchecked((int)0x80070021) : 11;
     private readonly string _root = Path.Combine(Path.GetTempPath(), "tamga-offline-hard-" + Guid.NewGuid().ToString("N"));
 
     public void Dispose()
@@ -108,8 +108,21 @@ public sealed class FileOfflineStateBackendHardeningTests : IDisposable
             return;
         }
 
-        var dir = Dir("socket");
+        // A socket path is limited to 104 characters on macOS, which the temp directory there already nearly fills.
+        var dir = Path.Combine("/tmp", "tg" + Guid.NewGuid().ToString("N")[..8]);
         Directory.CreateDirectory(dir);
+        try
+        {
+            await SocketAtTheStatePath(dir);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    private static async Task SocketAtTheStatePath(string dir)
+    {
         var path = Path.Combine(dir, FileOfflineStateBackend.StateFileName);
         using var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
         socket.Bind(new UnixDomainSocketEndPoint(path));

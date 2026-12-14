@@ -250,9 +250,12 @@ public sealed class FileOfflineStateBackend : IOfflineStateBackend
         }
     }
 
-    // Another holder: the open with no sharing (flock on Unix, a sharing violation on Windows) or the byte lock (EAGAIN or EACCES)
-    // refused for now. Anything else is not worth waiting for.
-    private static bool IsBusy(Exception ex) => ex is IOException io && (io.HResult & 0xFFFF) is 11 or 13 or 32 or 33;
+    // Another holder: the open with no sharing (flock on Unix, a sharing violation on Windows) or the byte lock refused for now.
+    // .NET puts the operating system's own code in IOException.HResult: errno EAGAIN (11 on Linux, 35 on macOS) or EACCES (13)
+    // on Unix, a Win32 sharing or lock violation (32, 33) wrapped as 0x8007xxxx on Windows. Anything else is not worth waiting for.
+    private static bool IsBusy(Exception ex) =>
+        ex is IOException { HResult: var code }
+        && (code is 11 or 13 or 35 || ((code & unchecked((int)0xFFFF0000)) == unchecked((int)0x80070000) && (code & 0xFFFF) is 32 or 33));
 
     // The lock file is the one thing in the state directory this SDK opens for writing without renaming over it, so it is held to
     // the same rule as the record. Managed .NET cannot open without following a link, so a link or a directory is refused before the
