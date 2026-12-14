@@ -12,7 +12,7 @@
     <PackageReference Include="xunit" Version="2.9.3" />
     <!-- Test-only: CallShapeDiagnosticsTests compiles snippets to assert the exact C# diagnostic of a call
          shape that is a documented known difference from 2.3.1 (the library takes no dependency on it). -->
-    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.9.0" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.12.0" PrivateAssets="all" />
     <PackageReference Include="xunit.runner.visualstudio" Version="4.0.1">
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
       <PrivateAssets>all</PrivateAssets>
