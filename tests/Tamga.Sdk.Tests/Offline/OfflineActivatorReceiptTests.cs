@@ -69,7 +69,7 @@ public sealed class OfflineActivatorReceiptTests
         h.Activate();
         var first = h.Activator.CreateDeactivationReceipt();
         h.Clock.Unix += 10;
-        h.Activate();
+        h.Activate(OfflineHarness.Machine(1));
         var second = h.Activator.CreateDeactivationReceipt();
 
         var receipts = h.Activator.PendingReceipts();
@@ -97,12 +97,12 @@ public sealed class OfflineActivatorReceiptTests
         for (var i = 0; i < 16; i++)
         {
             h.Clock.Unix += 10;
-            h.Activate();
+            h.Activate(OfflineHarness.Machine(i));
             h.Activator.CreateDeactivationReceipt();
         }
 
         h.Clock.Unix += 10;
-        h.Activate();
+        h.Activate(OfflineHarness.Machine(16));
         var ex = Assert.Throws<OfflineReceiptLimitException>(() => h.Activator.CreateDeactivationReceipt());
 
         Assert.Equal("OFFLINE_RECEIPT_LIMIT", ex.Code);
@@ -113,13 +113,62 @@ public sealed class OfflineActivatorReceiptTests
     }
 
     [Fact]
-    public void AnOutstandingReceiptIsNotTouchedByARenewalOrANewRequest()
+    public void ImportingAnActivationForTheSameMachineVoidsItsPendingReceipt()
+    {
+        var h = new OfflineHarness();
+        h.Activate();
+        h.Activator.CreateDeactivationReceipt();
+        var r1 = Assert.Single(h.Activator.PendingReceipts());
+
+        h.Clock.Unix += 10;
+        h.Activate();
+
+        Assert.DoesNotContain(h.Activator.PendingReceipts(), r => r.Jti == r1.Jti);
+        Assert.Empty(h.Activator.PendingReceipts());
+        Assert.False(h.Activator.Status().ReceiptOutstanding);
+        Assert.Empty(h.Peek().Receipts);
+        Assert.Equal(OfflineStatusState.Installed, h.Activator.Status().State);
+    }
+
+    [Fact]
+    public void ImportingARenewalForTheSameMachineVoidsItsPendingReceipt()
+    {
+        var h = new OfflineHarness();
+        h.Activate();
+        h.Seed(h.Peek() with { Receipts = [new StoredOfflineReceipt("old-jti", "tor1.x", TestDefaults.LicenseId.ToString("D"), TestDefaults.MachineId.ToString("D"), OfflineHarness.Start)] });
+        h.Clock.Unix += 10;
+
+        h.Activator.ImportBundle(h.Answer(h.Activator.CreateRequest(OfflineRequestKind.Renew)));
+
+        Assert.Empty(h.Peek().Receipts);
+    }
+
+    [Fact]
+    public void ImportingABundleKeepsTheReceiptsOfOtherMachines()
+    {
+        var h = new OfflineHarness();
+        var other = Guid.Parse("00000000-0000-7000-8000-0000000000aa");
+        h.Activate(new TestOfflineBundleOptions { MachineId = other });
+        var otherReceipt = h.Activator.CreateDeactivationReceipt();
+        var otherJti = Assert.Single(h.Activator.PendingReceipts()).Jti;
+        h.Clock.Unix += 10;
+
+        h.Activate();
+
+        var kept = Assert.Single(h.Activator.PendingReceipts());
+        Assert.Equal(otherJti, kept.Jti);
+        Assert.Equal(otherReceipt.Text, kept.Request.Text);
+        Assert.Equal(other, kept.MachineId);
+    }
+
+    [Fact]
+    public void AnOutstandingReceiptOfAnotherMachineIsNotTouchedByAnActivation()
     {
         var h = new OfflineHarness();
         h.Activate();
         h.Activator.CreateDeactivationReceipt();
 
-        h.Activate();
+        h.Activate(OfflineHarness.Machine(1));
 
         Assert.Single(h.Activator.PendingReceipts());
         Assert.True(h.Activator.Status().ReceiptOutstanding);
@@ -198,7 +247,7 @@ public sealed class OfflineActivatorReceiptTests
         h.Activate();
         var old = h.Activator.CreateDeactivationReceipt();
         h.Clock.Unix += 8 * Day;
-        h.Activate();
+        h.Activate(OfflineHarness.Machine(1));
         var young = h.Activator.CreateDeactivationReceipt();
 
         var shown = h.Activator.PendingReceipts();

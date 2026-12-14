@@ -60,6 +60,11 @@ public sealed partial class TamgaClient
     }
 
     /// <summary><c>DELETE /machines/{id}</c>.</summary>
+    /// <remarks>
+    /// Made with a licence key (<see cref="AuthTransport.License"/>) this can answer <c>422 TRANSFER_LIMIT_EXCEEDED</c> when the
+    /// policy's <c>max_transfers_per_year</c> is used up. It is thrown as a <see cref="TamgaApiException"/> whose
+    /// <see cref="TamgaApiError.Code"/> is <c>TRANSFER_LIMIT_EXCEEDED</c>, never swallowed.
+    /// </remarks>
     public Task DeleteMachineAsync(Guid machineId, CancellationToken cancellationToken = default) =>
         _transport.DeleteAsync($"/machines/{machineId}", cancellationToken);
 

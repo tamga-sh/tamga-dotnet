@@ -38,6 +38,19 @@ public class MachineTests
     }
 
     [Fact]
+    public async Task DeleteMachineAsync_SurfacesTransferLimitExceeded_WithItsCode()
+    {
+        var (client, handler) = MakeClient();
+        const string errorBody = """{"errors":[{"id":"1","status":"422","code":"TRANSFER_LIMIT_EXCEEDED","title":"Unprocessable Entity","detail":"The yearly seat transfer limit is used up"}]}""";
+        handler.Enqueue((HttpStatusCode)422, errorBody);
+
+        var ex = await Assert.ThrowsAsync<TamgaApiException>(() => client.DeleteMachineAsync(Guid.NewGuid()));
+
+        Assert.Equal("TRANSFER_LIMIT_EXCEEDED", ex.Error.Code);
+        Assert.Equal(422, ex.Error.Status);
+    }
+
+    [Fact]
     public async Task CreateMachineAsync_ExposesTheConflictingMachineId_WhenTheServerNamesIt()
     {
         var (client, handler) = MakeClient();

@@ -151,7 +151,7 @@ public sealed partial class OfflineActivator
             : throw new OfflineNoPendingRequestException();
     }
 
-    /// <summary>Drops the waiting activation or renewal request, so that the next <see cref="CreateRequest"/> makes a new one (for example after the page answered <c>OFFLINE_REQUEST_EXPIRED</c>). Does nothing when none is waiting.</summary>
+    /// <summary>Drops the waiting activation or renewal request, so that the next <see cref="CreateRequest"/> makes a new one (for example after the page answered <c>OFFLINE_REQUEST_EXPIRED</c> or <c>OFFLINE_REPLAY_EXPIRED</c>, or an import failed because the bundle had already expired). Does nothing when none is waiting.</summary>
     public void DiscardPending()
     {
         lock (_gate)
@@ -273,8 +273,9 @@ public sealed partial class OfflineActivator
     /// </summary>
     /// <remarks>
     /// Receipts are a list, one per deactivated bundle, because replacing an undelivered receipt would strand its seat:
-    /// deactivate, activate again and deactivate again gives two receipts, both in <see cref="PendingReceipts"/>, each until
-    /// its <see cref="ClearDeactivationReceipt"/>. At most 16 wait at once; one more is <see cref="OfflineReceiptLimitException"/>
+    /// deactivate, activate again as another machine and deactivate again gives two receipts, both in <see cref="PendingReceipts"/>,
+    /// each until its <see cref="ClearDeactivationReceipt"/>. Importing an activation or renewal bundle for a machine voids that
+    /// machine's pending receipts (the device is no longer disabled), so they never reach the server. At most 16 wait at once; one more is <see cref="OfflineReceiptLimitException"/>
     /// and leaves the installed bundle alone. With nothing installed the most recent outstanding receipt is returned again,
     /// and with no receipt either it is <see cref="StateMissingException"/>. A renewal still pending is dropped, since nothing
     /// is left to renew.

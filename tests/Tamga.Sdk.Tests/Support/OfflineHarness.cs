@@ -117,6 +117,9 @@ internal sealed class OfflineHarness
             IssuedAt = options?.IssuedAt ?? Clock.GetUtcNow(),
         });
 
+    /// <summary>Bundle options for a machine other than the default one: an import voids the pending receipts of its own machine only.</summary>
+    public static TestOfflineBundleOptions Machine(int n) => new() { MachineId = new Guid($"01936f3e-0000-7000-8000-{0x1000 + n:x12}") };
+
     /// <summary>Requests and imports an activation, returning the bundle text.</summary>
     public string Activate(TestOfflineBundleOptions? options = null)
     {

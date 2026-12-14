@@ -140,7 +140,7 @@ public sealed class OfflineStoreSafetyTests : IDisposable
         for (var i = 0; i < 8; i++)
         {
             h.Clock.Unix += 10;
-            var bundle = h.Answer(h.Activator.CreateRequest(OfflineRequestKind.Activate));
+            var bundle = h.Answer(h.Activator.CreateRequest(OfflineRequestKind.Activate), OfflineHarness.Machine(i));
             h.Activator.ImportBundle(bundle);
             jtis.Add(h.Activator.VerifyInstalled().Bundle.Jti);
             if (i < 7)

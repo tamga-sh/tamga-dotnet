@@ -84,6 +84,6 @@ public sealed class OfflineVectorImportTests
 
         var ex = Assert.Throws<OfflineConfigurationException>(() => new OfflineHarness(keys: SigningKeySet.FromPublicKeys()));
 
-        Assert.Equal("OFFLINE_CONFIG", ex.Code);
+        Assert.Equal("OFFLINE_CONFIG_INVALID", ex.Code);
     }
 }

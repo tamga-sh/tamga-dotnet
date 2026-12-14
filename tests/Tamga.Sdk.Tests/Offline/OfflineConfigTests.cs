@@ -60,7 +60,7 @@ public sealed class OfflineConfigTests
         }
         else
         {
-            Assert.Equal("OFFLINE_CONFIG", Assert.Throws<OfflineConfigurationException>(() => new OfflineActivator(config)).Code);
+            Assert.Equal("OFFLINE_CONFIG_INVALID", Assert.Throws<OfflineConfigurationException>(() => new OfflineActivator(config)).Code);
         }
     }
 
