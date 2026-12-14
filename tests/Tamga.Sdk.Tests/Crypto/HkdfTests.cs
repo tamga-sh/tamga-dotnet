@@ -77,4 +77,27 @@ public class HkdfTests
         Assert.Equal(Hkdf.DeriveLicenseFileKey("LK-1"), Hkdf.DeriveLicenseFileKey("LK-1"));
         Assert.NotEqual(Hkdf.DeriveLicenseFileKey("LK-1"), Hkdf.DeriveLicenseFileKey("LK-2"));
     }
+
+    [Fact]
+    public void DeriveOfflineStateKey_MatchesAnIndependentHkdf()
+    {
+        // Expected value computed with Python `cryptography` HKDF-SHA256 (salt "tamga:offline-state-v1",
+        // info = account_id 0x00 product_id 0x00 fingerprint), an implementation independent of this SDK.
+        var key = Hkdf.DeriveOfflineStateKey("LK-1", "01936f3e-0000-7000-8000-00000000a001", "01936f3e-0000-7000-8000-00000000d001", "fp-1");
+
+        Assert.Equal("699b34e5cdc111324d791b54be1f40de047b7dfc4787b587d299fff72e13e00b", Convert.ToHexString(key).ToLowerInvariant());
+    }
+
+    [Theory]
+    [InlineData("LK-2", "a", "p", "f")]
+    [InlineData("LK-1", "a2", "p", "f")]
+    [InlineData("LK-1", "a", "p2", "f")]
+    [InlineData("LK-1", "a", "p", "f2")]
+    [InlineData("LK-1", "a\0p", "", "f")]
+    public void DeriveOfflineStateKey_EveryInputChangesTheKey(string licenseKey, string account, string product, string fingerprint)
+    {
+        var baseline = Hkdf.DeriveOfflineStateKey("LK-1", "a", "p", "f");
+
+        Assert.NotEqual(baseline, Hkdf.DeriveOfflineStateKey(licenseKey, account, product, fingerprint));
+    }
 }

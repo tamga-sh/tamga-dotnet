@@ -6,7 +6,7 @@ using Org.BouncyCastle.Crypto.Signers;
 namespace Tamga.Sdk.Crypto;
 
 /// <summary>
-/// The four formats one account key signs. Each is verified under its own FIPS 204 context string
+/// The five formats one account key signs. Each is verified under its own FIPS 204 context string
 /// (<see cref="MlDsa87.ContextString"/>), so a signature made for one format never verifies as
 /// another, even over identical bytes.
 /// </summary>
@@ -29,6 +29,9 @@ public enum SigningContext
 
     /// <summary>A signed validation response (<c>meta.signed</c> envelope): <c>tamga/validation-response/v1</c>.</summary>
     ValidationResponse,
+
+    /// <summary>An offline activation bundle (<c>-----BEGIN TAMGA OFFLINE BUNDLE-----</c>): <c>tamga/offline-bundle/v1</c>.</summary>
+    OfflineBundle,
 }
 
 /// <summary>
@@ -83,6 +86,9 @@ public static class MlDsa87
     /// <summary>The context string of a signed validation response.</summary>
     public const string ValidationResponseContext = "tamga/validation-response/v1";
 
+    /// <summary>The context string of an offline activation bundle.</summary>
+    public const string OfflineBundleContext = "tamga/offline-bundle/v1";
+
     private static readonly byte[] SpkiPrefix = Convert.FromHexString("30820a32300b060960864801650304031303820a2100");
 
     /// <summary>The FIPS 204 context string of <paramref name="context"/>, exactly as it is signed (ASCII, no terminator).</summary>
@@ -93,6 +99,7 @@ public static class MlDsa87
         SigningContext.MachineFile => MachineFileContext,
         SigningContext.OfflineProof => OfflineProofContext,
         SigningContext.ValidationResponse => ValidationResponseContext,
+        SigningContext.OfflineBundle => OfflineBundleContext,
         _ => throw new ArgumentOutOfRangeException(nameof(context), context, "Unknown signing context."),
     };
 

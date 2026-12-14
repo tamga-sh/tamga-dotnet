@@ -58,6 +58,22 @@ public static class Hkdf
         return HKDF.DeriveKey(HashAlgorithmName.SHA256, ikm, KeyLength, Salt, info);
     }
 
+    /// <summary>Fixed salt for the offline-activation state key. SDK-internal: no server counterpart.</summary>
+    public static readonly byte[] OfflineStateSalt = Encoding.UTF8.GetBytes("tamga:offline-state-v1");
+
+    /// <summary>
+    /// Derives the 32-byte AES key that seals the local offline-activation state record:
+    /// <c>salt = "tamga:offline-state-v1"</c>, <c>ikm = licenseKey</c>,
+    /// <c>info = accountId 0x00 productId 0x00 fingerprint</c> (UTF-8). A record therefore opens only
+    /// for one (account, product, machine) that holds the licence key.
+    /// </summary>
+    public static byte[] DeriveOfflineStateKey(string licenseKey, string accountId, string productId, string fingerprint)
+    {
+        var ikm = Encoding.UTF8.GetBytes(licenseKey);
+        var info = Encoding.UTF8.GetBytes(accountId + "\0" + productId + "\0" + fingerprint);
+        return HKDF.DeriveKey(HashAlgorithmName.SHA256, ikm, KeyLength, OfflineStateSalt, info);
+    }
+
     /// <summary>
     /// Derives the 32-byte AES key for an encrypted <c>.lic</c> file:
     /// <c>salt = "tamga:license-file-key-v1"</c>, <c>ikm = licenseKey</c>,

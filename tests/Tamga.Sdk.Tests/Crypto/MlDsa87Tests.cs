@@ -53,6 +53,7 @@ public class MlDsa87Tests
     [InlineData(SigningContext.MachineFile)]
     [InlineData(SigningContext.OfflineProof)]
     [InlineData(SigningContext.ValidationResponse)]
+    [InlineData(SigningContext.OfflineBundle)]
     public void ALocallyMadeSignature_Verifies_OnlyUnderTheContextItWasMadeFor(SigningContext context)
     {
         using var key = new MlDsaKey();
@@ -74,6 +75,8 @@ public class MlDsa87Tests
         Assert.Equal(contexts["machine_file"]!.GetValue<string>(), MlDsa87.ContextString(SigningContext.MachineFile));
         Assert.Equal(contexts["offline_proof"]!.GetValue<string>(), MlDsa87.ContextString(SigningContext.OfflineProof));
         Assert.Equal(contexts["validation_response"]!.GetValue<string>(), MlDsa87.ContextString(SigningContext.ValidationResponse));
+        Assert.Equal("tamga/offline-bundle/v1", MlDsa87.ContextString(SigningContext.OfflineBundle));
+        Assert.Equal("tamga/offline-bundle/v1", MlDsa87.OfflineBundleContext);
         Assert.Throws<ArgumentOutOfRangeException>(() => MlDsa87.ContextString((SigningContext)99));
     }
 
