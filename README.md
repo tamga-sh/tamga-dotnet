@@ -659,11 +659,21 @@ budget **a few milliseconds**, hardware dependent. Call it at start and when a f
 an installed bundle, else `STATE_MISSING`). `CreateDeactivationReceipt()` removes the installed bundle, remembers it as revoked
 and returns a receipt to carry to the page so the seat comes free; `PendingReceipts()` shows the ones not yet delivered and
 `ClearDeactivationReceipt(jti)` forgets one once delivered. A receipt shown again after a week is made anew (same `jti`).
+Importing an activation or renewal bundle for a machine removes that machine's pending receipts in the same locked write: the
+device is enabled again, so "this device has disabled itself" is no longer true and the receipt must not reach the server.
+Receipts of other machines stay.
+
+**A receipt the server refuses is dead.** When the page or the server answers a receipt with `404` (the seat is already gone) or
+with another `4xx` that cannot change on a retry, it can never succeed: call `ClearDeactivationReceipt(jti)` for it. An
+uncleared receipt keeps counting toward the 16-receipt cap (`OFFLINE_RECEIPT_LIMIT`), and the 17th deactivation is refused until
+one is cleared.
 
 **State.** The record (pending request, installed bundle, receipts, the trusted-time mark) is sealed with AES-256-GCM under a key
 derived from the licence key, so it cannot be read or edited without it. The default `FileOfflineStateBackend` writes
-`offline-state.bin` into a per-user, per-account, per-product directory (mode 0700, file 0600) by atomic rename, under a sibling
-lock file so several processes can share it without losing each other's updates. Pass `State = new FileOfflineStateBackend(path)`
+`offline-state-dotnet-v1.bin` into a per-user, per-account, per-product directory (mode 0700, file 0600) by atomic rename, under a
+sibling lock file so several processes can share it without losing each other's updates. Every Tamga SDK seals its own record
+layout, so each names its own file (`offline-state-<sdk>-v1.bin`); two SDKs on one host for the same account and product never
+open each other's file. A path or backend you pass yourself is used as given. Pass `State = new FileOfflineStateBackend(path)`
 to choose the directory, or implement `IOfflineStateBackend` (`Load`, `Store`, `AcquireLock`) to keep the record in a keychain or
 a vault. On iOS and Android there is no default: the platform's own storage must be supplied.
 
@@ -711,7 +721,24 @@ deleting the record is the only way to reset it.
 Every refusal carries a stable `Code`: `OFFLINE_BUNDLE_INVALID` (one fixed message for anything wrong up to the signature, so it
 leaks nothing), `OFFLINE_NO_PENDING_REQUEST`, `OFFLINE_NONCE_MISMATCH`, `OFFLINE_BUNDLE_OUTDATED`, `OFFLINE_BUNDLE_REVOKED`,
 `OFFLINE_ALREADY_INSTALLED`, `OFFLINE_RECEIPT_LIMIT`, `OFFLINE_REQUEST_TOO_LARGE`, `CLOCK_ROLLBACK`, `STATE_TAMPERED`,
-`STATE_MISSING` and `OFFLINE_CONFIG`.
+`STATE_MISSING` and `OFFLINE_CONFIG_INVALID`.
+
+Two of these names are local to the SDK and never come from the server. A field of the request being built that is not usable
+is `OFFLINE_CONFIG_INVALID` (`OfflineConfigurationException`), and a built request over the 1536-byte cap is
+`OFFLINE_REQUEST_TOO_LARGE`; neither is ever reported as the server's own `OFFLINE_REQUEST_INVALID`, which is the 400 the page
+answers for a request it cannot read. `FINGERPRINT_MISMATCH` is also the server's `422` for a deactivation whose fingerprint
+differs from the machine's, with the same meaning as the local `FingerprintMismatchException`.
+
+**Errors and recovery.**
+
+| What you see | Meaning | What to do |
+|---|---|---|
+| The page or server answers `OFFLINE_REQUEST_EXPIRED` | The request's `iat` is more than 30 days old. | `DiscardPending()`, then `CreateRequest(...)` for a new one. |
+| The page or server answers `OFFLINE_REPLAY_EXPIRED`, or `ImportBundle` fails because the bundle has already expired (`LicenseFileExpiredException`) | The request was already answered, and the bundle issued for it has expired. | `DiscardPending()`, then `CreateRequest(...)` for a new one. |
+| `ImportBundle` throws `FILE_NOT_YET_VALID` | The device clock is more than 60 s behind real time, so a freshly issued bundle looks dated in the future. | Correct the device clock, then import again. A replay of the request returns the same bundle. |
+| A receipt answered `404` or another non-retryable `4xx` | The receipt can never succeed. | `ClearDeactivationReceipt(jti)`; uncleared receipts count toward `OFFLINE_RECEIPT_LIMIT`. |
+| `CLOCK_ROLLBACK` | The system clock is behind the highest time this machine has seen. | Import a fresh renewal bundle. |
+| `STATE_TAMPERED` | The record is damaged or sealed under another key. | `CreateRequest(OfflineRequestKind.Activate)` starts again from an empty record. |
 
 ## Testing your integration
 
@@ -1048,6 +1075,11 @@ around:
   policy's overage strategy, so under `ALLOW_ACCESS`/`ALLOW_1_25X_OVERAGE` the
   create still succeeds and the limit surfaces only at validate — which is why
   `ActivateMachineAsync` keeps its create→validate→rollback path as well.
+- **An online deactivation with a licence key can be refused.** `DeleteMachineAsync` (`DELETE /machines/{id}`) made with
+  `AuthTransport.License` can answer `422 TRANSFER_LIMIT_EXCEEDED` when the policy's `max_transfers_per_year` is used up (`0`
+  refuses every licence-key deactivation). It surfaces as a `TamgaApiException` whose `Error.Code` is `TRANSFER_LIMIT_EXCEEDED`
+  and is never swallowed; handle it where you let a user free a seat. The rollback inside `ActivateMachineAsync` of a machine
+  that was never used is not charged by the server, so it needs no handling.
 - **`GET /licenses/{id}/entitlements` cannot be paginated.** It returns a union
   of direct and policy-inherited rows, so the server ignores `page[after]` on
   this route; `limit` (max 100) is the only bound. `Page.NextCursor` is always
