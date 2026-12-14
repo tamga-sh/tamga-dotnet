@@ -125,7 +125,7 @@ public sealed class LicenseFile
         try
         {
             StrictJson.Validate(jsonBytes);
-            cert = JsonSerializer.Deserialize<LicenseFileCertificate>(jsonBytes, TamgaJsonOptions.Default);
+            cert = JsonSerializer.Deserialize(jsonBytes, FileJsonContext.Default.LicenseFileCertificate);
         }
         catch (Exception ex) when (StrictJson.IsInputFailure(ex))
         {
@@ -430,7 +430,7 @@ public sealed class LicenseFile
         try
         {
             StrictJson.Validate(jsonBytes);
-            payload = JsonSerializer.Deserialize<LicenseFilePayload>(jsonBytes, TamgaJsonOptions.Default);
+            payload = JsonSerializer.Deserialize(jsonBytes, FileJsonContext.Default.LicenseFilePayload);
         }
         catch (Exception ex) when (StrictJson.IsInputFailure(ex))
         {
