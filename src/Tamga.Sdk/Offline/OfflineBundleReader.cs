@@ -129,8 +129,7 @@ internal static class OfflineBundleReader
                 throw new OfflineBundleInvalidException();
             }
 
-            var signature = Convert.FromBase64String(sig);
-            if (signature.Length != MlDsa87.SignatureLength)
+            if (!TryDecodeCanonical(sig, out var signature) || signature.Length != MlDsa87.SignatureLength)
             {
                 throw new OfflineBundleInvalidException();
             }
@@ -140,6 +139,28 @@ internal static class OfflineBundleReader
         catch (Exception ex) when (StrictJson.IsInputFailure(ex))
         {
             throw new OfflineBundleInvalidException();
+        }
+    }
+
+    // Convert.FromBase64String forgives whitespace and non-zero padding bits; a value that decodes to the same bytes in two spellings
+    // would let unsigned filler ride inside the record, so only the one spelling the encoder writes is accepted.
+    internal static bool TryDecodeCanonical(string text, out byte[] bytes)
+    {
+        bytes = [];
+        try
+        {
+            var decoded = Convert.FromBase64String(text);
+            if (!string.Equals(Convert.ToBase64String(decoded), text, StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            bytes = decoded;
+            return true;
+        }
+        catch (FormatException)
+        {
+            return false;
         }
     }
 
@@ -167,7 +188,13 @@ internal static class OfflineBundleReader
     {
         try
         {
-            var raw = Convert.FromBase64String(enc);
+            // The signature covers the text of enc, so a spelling the encoder would never write is a validly signed malformed
+            // bundle: it carries a detail, like every other post-signature shape error.
+            if (!TryDecodeCanonical(enc, out var raw))
+            {
+                throw Malformed("the signed enc is not canonical base64");
+            }
+
             using var document = JsonDocument.Parse(raw);
             var root = document.RootElement;
             if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Object

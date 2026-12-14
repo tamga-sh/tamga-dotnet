@@ -237,15 +237,44 @@ public sealed class OfflineActivatorFlowTests
     }
 
     [Fact]
-    public void ABundleForAnotherProductIsAProductMismatch()
+    public void ABundleForAnotherProductIsInvalidAfterItsSignature()
     {
         var h = NewHarness();
         var request = h.Activator.CreateRequest(OfflineRequestKind.Activate);
         var bundle = h.Answer(request, new TestOfflineBundleOptions { Customize = r => r["data"]!["attributes"]!["product_id"] = "01936f3e-0000-7000-8000-00000000d999" });
 
-        var ex = Assert.Throws<ProductMismatchException>(() => h.Activator.ImportBundle(bundle));
+        var ex = Assert.Throws<OfflineBundleInvalidException>(() => h.Activator.ImportBundle(bundle));
 
-        Assert.Equal(TestDefaults.ProductId, ex.Expected);
+        Assert.Equal("OFFLINE_BUNDLE_INVALID", ex.Code);
+        Assert.NotEqual(new OfflineBundleInvalidException().Message, ex.Message);
+        Assert.Equal(OfflineStatusState.Pending, h.Activator.Status().State);
+    }
+
+    [Fact]
+    public void ABundleForAnotherAccountIsInvalidAfterItsSignature()
+    {
+        var h = NewHarness();
+        var request = h.Activator.CreateRequest(OfflineRequestKind.Activate);
+        var bundle = h.Answer(request, new TestOfflineBundleOptions { Customize = r => r["data"]!["attributes"]!["account_id"] = "01936f3e-0000-7000-8000-00000000d998" });
+
+        var ex = Assert.Throws<OfflineBundleInvalidException>(() => h.Activator.ImportBundle(bundle));
+
+        Assert.Equal("OFFLINE_BUNDLE_INVALID", ex.Code);
+    }
+
+    [Theory]
+    [InlineData("deactivate")]
+    [InlineData("")]
+    [InlineData("Activate")]
+    public void ABundleOfAnUnknownKindIsInvalidAfterItsSignature(string kind)
+    {
+        var h = NewHarness();
+        var request = h.Activator.CreateRequest(OfflineRequestKind.Activate);
+        var bundle = h.Answer(request, new TestOfflineBundleOptions { Customize = r => r["data"]!["attributes"]!["kind"] = kind });
+
+        var ex = Assert.Throws<OfflineBundleInvalidException>(() => h.Activator.ImportBundle(bundle));
+
+        Assert.Equal("OFFLINE_BUNDLE_INVALID", ex.Code);
     }
 
     [Fact]

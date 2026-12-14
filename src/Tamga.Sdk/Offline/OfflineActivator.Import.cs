@@ -20,7 +20,6 @@ public sealed partial class OfflineActivator
     /// after the system clock is <see cref="FileNotYetValidException"/>: the device clock is behind and only the user can fix that.
     /// </remarks>
     /// <exception cref="OfflineBundleInvalidException">The text is not a valid bundle of this account, or it is malformed once opened.</exception>
-    /// <exception cref="ProductMismatchException">The bundle is for another product.</exception>
     /// <exception cref="FingerprintMismatchException">The bundle is for another machine.</exception>
     /// <exception cref="LicenseMismatchException">The bundle is for another licence than <see cref="OfflineConfig.LicenseId"/>.</exception>
     /// <exception cref="OfflineBundleRevokedException">The bundle was handed back through a deactivation receipt.</exception>
@@ -143,7 +142,7 @@ public sealed partial class OfflineActivator
 
         if (!string.Equals(payload.ProductId, _productId, StringComparison.Ordinal))
         {
-            throw new ProductMismatchException(_config.ProductId, Guid.TryParse(payload.ProductId, out var actual) ? actual : null);
+            throw new OfflineBundleInvalidException("the bundle belongs to another product");
         }
 
         if (!OfflineText.ConstantTimeEquals(payload.Fingerprint, _fingerprint))
