@@ -155,8 +155,11 @@ public sealed class FileOfflineStateBackendTests : IDisposable
         File.CreateSymbolicLink(Path.Combine(Dir(), FileOfflineStateBackend.StateFileName), target);
 
         Assert.Throws<StateTamperedException>(() => Backend().Load());
-        Assert.Throws<IOException>(() => Backend().Store([2]));
+        Backend().Store([2]);
+
+        // The link itself was replaced; what it pointed at was never written.
         Assert.Equal([1], File.ReadAllBytes(target));
+        Assert.Equal([2], Backend().Load());
     }
 
     [Fact]

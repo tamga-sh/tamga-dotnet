@@ -117,6 +117,7 @@ public sealed partial class OfflineActivator
         lock (_gate)
         {
             var (state, _) = Load();
+            RejectRevoked(state);
             var pending = state.LivePending(SystemNow());
             var outstanding = state.Receipts.Count > 0;
             if (state.Installed is { } installed)
@@ -157,6 +158,7 @@ public sealed partial class OfflineActivator
     {
         lock (_gate)
         {
+            using var storeLock = _backend.AcquireLock();
             var (state, _) = Load();
             if (state.Pending is not null)
             {
@@ -190,6 +192,7 @@ public sealed partial class OfflineActivator
 
         lock (_gate)
         {
+            using var storeLock = _backend.AcquireLock();
             OfflineStateRecord state;
             try
             {
@@ -245,6 +248,7 @@ public sealed partial class OfflineActivator
     {
         lock (_gate)
         {
+            using var storeLock = _backend.AcquireLock();
             var (state, _) = Load();
             if (state.Installed is not { } installed)
             {
@@ -279,6 +283,7 @@ public sealed partial class OfflineActivator
     {
         lock (_gate)
         {
+            using var storeLock = _backend.AcquireLock();
             var (state, _) = Load();
             return [.. FreshReceipts(state, SystemNow()).Receipts.Select(r => new OfflineDeactivationReceipt(
                 Show(OfflineRequestKind.Deactivate, r.Text),
@@ -295,6 +300,7 @@ public sealed partial class OfflineActivator
         ArgumentNullException.ThrowIfNull(jti);
         lock (_gate)
         {
+            using var storeLock = _backend.AcquireLock();
             var (state, _) = Load();
             var kept = state.Receipts.Where(r => r.Jti != jti).ToList();
             if (kept.Count != state.Receipts.Count)
@@ -304,17 +310,29 @@ public sealed partial class OfflineActivator
         }
     }
 
-    // A receipt shown again after a week is made anew (the server refuses a request older than 30 days, so a stale one must
+    private static bool IsStale(StoredOfflineReceipt receipt, long now) =>
+        now - receipt.Created > OfflineStateRecord.ReceiptMaxAgeSeconds || receipt.Created - now > OfflineStateRecord.PendingFutureSlackSeconds;
+
+    // The installed bundle was handed back through a receipt: a lost update must not be able to bring it back to life.
+    private static void RejectRevoked(OfflineStateRecord state)
+    {
+        if (state.Installed is { } installed && state.HasTombstone(installed.Jti))
+        {
+            throw new OfflineBundleRevokedException();
+        }
+    }
+
+    // A receipt shown again after a week (or dated ahead of the clock) is made anew (the server refuses a request older than 30 days, so a stale one must
     // never be handed out): fresh nonce and time, the same jti, licence and machine. The replacement is stored before it is
     // returned. Pending activate and renew requests are deliberately not made anew: a bundle for their nonce may be on its way.
     private OfflineStateRecord FreshReceipts(OfflineStateRecord state, long now)
     {
-        if (!state.Receipts.Any(r => now - r.Created > OfflineStateRecord.ReceiptMaxAgeSeconds))
+        if (!state.Receipts.Any(r => IsStale(r, now)))
         {
             return state;
         }
 
-        var renewed = state.Receipts.Select(r => now - r.Created > OfflineStateRecord.ReceiptMaxAgeSeconds
+        var renewed = state.Receipts.Select(r => IsStale(r, now)
             ? new StoredOfflineReceipt(r.Jti, OfflineRequestBuilder.Build(Fields(OfflineRequestKind.Deactivate, r.LicenseId, r.MachineId, new OfflineMachineInfo(), now)).Text, r.LicenseId, r.MachineId, now)
             : r).ToList();
         var next = state with { Receipts = renewed };

@@ -37,6 +37,9 @@ internal sealed record OfflineBundlePayload
     public required string Jti { get; init; }
 
     public string KeyId { get; init; } = string.Empty;
+
+    /// <summary>The bundle re-armoured from what the signature covers alone: the stored form (see <see cref="OfflineBundleReader.Canonicalize"/>).</summary>
+    public string Canonical { get; init; } = string.Empty;
 }
 
 /// <summary>
@@ -66,7 +69,26 @@ internal static class OfflineBundleReader
             throw new OfflineBundleInvalidException();
         }
 
-        return ReadPayload(enc);
+        return ReadPayload(enc) with { Canonical = Canonicalize(enc, signature) };
+    }
+
+    /// <summary>
+    /// The bundle as it is stored: the signed <c>enc</c> and the signature in a fresh envelope and armour, nothing else. Unknown
+    /// members and whitespace are dropped, so bytes nobody signed can never grow the sealed state toward its size cap.
+    /// </summary>
+    internal static string Canonicalize(string enc, byte[] signature)
+    {
+        var buffer = new System.Buffers.ArrayBufferWriter<byte>();
+        using (var writer = new Utf8JsonWriter(buffer, new JsonWriterOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }))
+        {
+            writer.WriteStartObject();
+            writer.WriteString("enc", enc);
+            writer.WriteString("sig", Convert.ToBase64String(signature));
+            writer.WriteString("alg", Alg);
+            writer.WriteEndObject();
+        }
+
+        return $"{Header}\n{Convert.ToBase64String(buffer.WrittenSpan)}\n{Footer}\n";
     }
 
     private static (string Enc, byte[] Signature) ReadEnvelope(string text)

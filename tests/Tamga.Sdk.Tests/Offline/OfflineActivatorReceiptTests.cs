@@ -220,16 +220,20 @@ public sealed class OfflineActivatorReceiptTests
         Assert.Throws<OfflineNoPendingRequestException>(() => h.Activator.PendingRequest());
     }
 
-    [Fact]
-    public void AReceiptDatedAheadOfTheClockIsKept()
+    [Theory]
+    [InlineData(300, false)]
+    [InlineData(301, true)]
+    public void AReceiptDatedAheadOfTheClockIsReMintedPastTheSlack(int ahead, bool reMinted)
     {
         var h = new OfflineHarness();
         h.Activate();
-        h.Clock.Unix += 100 * Day;
+        h.Clock.Unix += ahead;
         var original = h.Activator.CreateDeactivationReceipt();
-        h.Clock.Unix -= 100 * Day;
+        h.Clock.Unix -= ahead;
 
-        Assert.Equal(original.Text, h.Activator.PendingReceipts()[0].Request.Text);
+        var shown = h.Activator.PendingReceipts()[0];
+
+        Assert.Equal(reMinted, shown.Request.Text != original.Text);
     }
 
     [Fact]

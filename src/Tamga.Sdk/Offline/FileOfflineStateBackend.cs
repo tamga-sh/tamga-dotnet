@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Formats.Tar;
 using System.Security.Cryptography;
 using Microsoft.Win32.SafeHandles;
 
@@ -29,6 +31,9 @@ namespace Tamga.Sdk.Offline;
 public sealed class FileOfflineStateBackend : IOfflineStateBackend
 {
     internal const string StateFileName = "offline-state.bin";
+    internal const string LockFileName = "offline-state.lock";
+    internal static readonly TimeSpan DefaultLockTimeout = TimeSpan.FromSeconds(10);
+    internal static readonly TimeSpan LockRetryDelay = TimeSpan.FromMilliseconds(20);
     internal const int MaxStateFileBytes = 2 << 20;
     internal const int RenameAttempts = 5;
     internal static readonly TimeSpan RenameRetryDelay = TimeSpan.FromMilliseconds(50);
@@ -55,11 +60,13 @@ public sealed class FileOfflineStateBackend : IOfflineStateBackend
             throw new OfflineConfigurationException("The state directory is empty.");
         }
 
-        _directory = directory;
+        _directory = Path.GetFullPath(directory);
         _time = time;
         _sleep = sleep;
         _isWindows = isWindows;
     }
+
+    internal TimeSpan LockWait { get; init; } = DefaultLockTimeout;
 
     /// <summary>The path of the state file.</summary>
     public string StatePath => Path.Combine(_directory, StateFileName);
@@ -113,15 +120,19 @@ public sealed class FileOfflineStateBackend : IOfflineStateBackend
     public byte[]? Load()
     {
         var info = new FileInfo(StatePath);
-        if (!Directory.Exists(_directory) || !Entry.Exists(info))
+        switch (Entry.KindOf(info))
         {
-            return null;
+            case EntryKind.Missing:
+                return null;
+            case EntryKind.Regular:
+                break;
+            default:
+                throw new StateTamperedException("the state path is not a regular file");
         }
 
-        // A symbolic link or directory is refused before anything is opened. Everything after that is judged on the
-        // opened handle alone: the earlier look is never compared with it, so a file that a concurrent Store legitimately
-        // renamed over the record in between is read, not reported as tampering.
-        Entry.RequireRegular(info);
+        // The path was judged above only to refuse what must never be opened (a link, a directory, a pipe, a device).
+        // Everything after is judged on the opened handle alone: the earlier look is never compared with it, so a file that a
+        // concurrent Store legitimately renamed over the record in between is read, not reported as tampering.
         SafeFileHandle handle;
         try
         {
@@ -183,10 +194,11 @@ public sealed class FileOfflineStateBackend : IOfflineStateBackend
         ArgumentNullException.ThrowIfNull(data);
 
         CreateDirectory();
-        var existing = new FileInfo(StatePath);
-        if (Entry.Exists(existing) && !Entry.IsRegular(existing))
+        // A symbolic link at the path is replaced by the rename below (the link itself, never its target), which is how a
+        // planted one is recovered from. A directory or any other entry that is not a file is never touched.
+        if (Entry.KindOf(new FileInfo(StatePath)) is EntryKind.Directory or EntryKind.Other)
         {
-            throw new IOException($"The offline state path {StatePath} is not a regular file. Remove it and try again: this SDK never deletes it.");
+            throw new IOException($"The offline state path {StatePath} is not a file. Remove it and try again: this SDK never deletes it.");
         }
 
         SweepStaleTemps();
@@ -200,6 +212,29 @@ public sealed class FileOfflineStateBackend : IOfflineStateBackend
         {
             TryDelete(temp);
             throw;
+        }
+    }
+
+    /// <inheritdoc/>
+    public IDisposable AcquireLock()
+    {
+        CreateDirectory();
+        var path = Path.Combine(_directory, LockFileName);
+        var deadline = Stopwatch.GetTimestamp() + (long)(Stopwatch.Frequency * LockWait.TotalSeconds);
+        while (true)
+        {
+            try
+            {
+                return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, bufferSize: 1, FileOptions.None);
+            }
+            catch (IOException) when (Stopwatch.GetTimestamp() < deadline)
+            {
+                _sleep(LockRetryDelay);
+            }
+            catch (IOException ex)
+            {
+                throw new IOException($"The offline state lock {path} stayed taken for {LockWait.TotalSeconds} seconds.", ex);
+            }
         }
     }
 
@@ -258,7 +293,7 @@ public sealed class FileOfflineStateBackend : IOfflineStateBackend
             foreach (var path in Directory.EnumerateFiles(_directory, TempPrefix + "*" + TempSuffix))
             {
                 var info = new FileInfo(path);
-                if (Entry.IsRegular(info) && now - info.LastWriteTimeUtc >= StaleTempAge)
+                if (info.Exists && info.LinkTarget is null && now - info.LastWriteTimeUtc >= StaleTempAge)
                 {
                     TryDelete(path);
                 }
@@ -280,18 +315,64 @@ public sealed class FileOfflineStateBackend : IOfflineStateBackend
         }
     }
 
+    private enum EntryKind
+    {
+        Missing,
+        Regular,
+        Symlink,
+        Directory,
+        Other,
+    }
+
     private static class Entry
     {
-        // Any entry, a directory or a dangling symbolic link included: a missing path reads as attributes -1.
-        public static bool Exists(FileInfo info) => info.Attributes != (FileAttributes)(-1);
-
-        public static bool IsRegular(FileInfo info) => info.Exists && info.LinkTarget is null && !info.Attributes.HasFlag(FileAttributes.ReparsePoint);
-
-        public static void RequireRegular(FileInfo info)
+        // What is at the path, without following a link. A missing path (and a link to nothing is not missing) reads as
+        // attributes -1.
+        public static EntryKind KindOf(FileInfo info)
         {
-            if (!IsRegular(info))
+            var attributes = info.Attributes;
+            if (attributes == (FileAttributes)(-1))
             {
-                throw new StateTamperedException("the state path is not a regular file");
+                return EntryKind.Missing;
+            }
+
+            if (info.LinkTarget is not null || attributes.HasFlag(FileAttributes.ReparsePoint))
+            {
+                return EntryKind.Symlink;
+            }
+
+            if (attributes.HasFlag(FileAttributes.Directory))
+            {
+                return EntryKind.Directory;
+            }
+
+            // A pipe, socket or device reports no size; so does an empty file. Only then is the type asked of the tar writer,
+            // which looks at the entry (lstat) without opening it, so a pipe cannot block the caller.
+            return info.Length > 0 || IsRegularByTar(info.FullName) ? EntryKind.Regular : EntryKind.Other;
+        }
+
+        private static bool IsRegularByTar(string path)
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                return true;
+            }
+
+            try
+            {
+                using var archive = new MemoryStream();
+                using (var writer = new TarWriter(archive, TarEntryFormat.Ustar, leaveOpen: true))
+                {
+                    writer.WriteEntry(path, "entry");
+                }
+
+                archive.Position = 0;
+                using var reader = new TarReader(archive);
+                return reader.GetNextEntry()?.EntryType is TarEntryType.RegularFile or TarEntryType.V7RegularFile;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or NotSupportedException or ArgumentException)
+            {
+                return false;
             }
         }
     }

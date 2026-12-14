@@ -21,6 +21,17 @@ internal sealed class ProbeBackend : IOfflineStateBackend
 
     public bool FailStores { get; set; }
 
+    /// <summary>Runs (once) just before the next lock is taken: where a test interleaves another writer.</summary>
+    public Action? BeforeLock { get; set; }
+
+    public IDisposable AcquireLock()
+    {
+        var hook = BeforeLock;
+        BeforeLock = null;
+        hook?.Invoke();
+        return Inner.AcquireLock();
+    }
+
     public byte[]? Load() => Inner.Load();
 
     public void Store(byte[] data)
@@ -96,6 +107,9 @@ internal sealed class OfflineHarness
     /// <summary>Writes a record straight into the state, sealed the way the activator seals it.</summary>
     public void Seed(OfflineStateRecord state) =>
         Backend.Inner.Store(new OfflineStateSealer(Config.LicenseKey, Config.AccountId.ToString("D"), Config.ProductId.ToString("D"), Config.Fingerprint!).Seal(state));
+
+    /// <summary>The state record, or an empty one when nothing was stored yet.</summary>
+    public OfflineStateRecord Peek0() => Backend.Inner.Load() is null ? new OfflineStateRecord() : Peek();
 
     public OfflineStateRecord Peek() =>
         new OfflineStateSealer(Config.LicenseKey, Config.AccountId.ToString("D"), Config.ProductId.ToString("D"), Config.Fingerprint!).Open(Backend.Inner.Load()!);

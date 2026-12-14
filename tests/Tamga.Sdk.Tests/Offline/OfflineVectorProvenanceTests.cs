@@ -11,7 +11,7 @@ public sealed partial class OfflineVectorProvenanceTests
     public static TheoryData<string> Files()
     {
         var data = new TheoryData<string>();
-        foreach (var file in new[] { "offline-request-v1.json", "offline-bundle-v1.json", "Bundles/manifest.json", "Bundles/activate_valid.tamga", "Bundles/renew_valid.tamga", "Bundles/renew_older_than_activation.tamga" })
+        foreach (var file in new[] { "offline-request-v1.json", "offline-bundle-v1.json", "Bundles/manifest.json", "Bundles/activate_valid.req", "Bundles/activate_valid.tamga", "Bundles/renew_valid.req", "Bundles/renew_valid.tamga", "Bundles/renew_older_than_activation.req", "Bundles/renew_older_than_activation.tamga" })
         {
             data.Add(file);
         }

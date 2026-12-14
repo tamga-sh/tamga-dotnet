@@ -11,8 +11,9 @@ namespace Tamga.Sdk.Offline;
 /// the "restore an older state file" gap that a plain file leaves open (see the README, "Offline activation").
 /// </para>
 /// <para>
-/// Calls on one <see cref="OfflineActivator"/> are serialised, but two processes (or two activators) sharing one store
-/// are not coordinated.
+/// Every change of the record is a read-modify-write: the activator takes <see cref="AcquireLock"/>, loads the record again,
+/// changes it and stores it before it lets go, so two activators (in one process or in two) sharing one store never lose
+/// each other's update.
 /// </para>
 /// </remarks>
 public interface IOfflineStateBackend
@@ -23,6 +24,14 @@ public interface IOfflineStateBackend
 
     /// <summary>Replaces the record. It must be atomic: after a crash a later <see cref="Load"/> returns the old record or the new one, never a mixture.</summary>
     public void Store(byte[] data);
+
+    /// <summary>
+    /// Takes the store's exclusive lock and returns the handle that gives it up again. The lock must exclude every other
+    /// holder, in this process and in others, until it is disposed; a backend whose store only one process can reach may use
+    /// its own mutex (the in-memory backend does). The activator never takes it twice at once.
+    /// </summary>
+    /// <exception cref="IOException">The lock could not be taken.</exception>
+    public IDisposable AcquireLock();
 }
 
 /// <summary>
@@ -33,6 +42,13 @@ public sealed class MemoryOfflineStateBackend : IOfflineStateBackend
 {
     private readonly object _gate = new();
     private byte[]? _data;
+
+    /// <inheritdoc/>
+    public IDisposable AcquireLock()
+    {
+        Monitor.Enter(_gate);
+        return new Releaser(_gate);
+    }
 
     /// <inheritdoc/>
     public byte[]? Load()
@@ -50,6 +66,19 @@ public sealed class MemoryOfflineStateBackend : IOfflineStateBackend
         lock (_gate)
         {
             _data = (byte[])data.Clone();
+        }
+    }
+
+    private sealed class Releaser(object gate) : IDisposable
+    {
+        private int _released;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _released, 1) == 0)
+            {
+                Monitor.Exit(gate);
+            }
         }
     }
 }

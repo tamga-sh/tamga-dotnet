@@ -38,6 +38,7 @@ public sealed partial class OfflineActivator
 
         lock (_gate)
         {
+            using var storeLock = _backend.AcquireLock();
             var now = SystemNow();
             var (state, _) = Load();
             CheckAnswersPending(state, payload, now);
@@ -58,7 +59,7 @@ public sealed partial class OfflineActivator
             Save(
                 state with
                 {
-                    Installed = new InstalledOfflineBundle(bundleText, payload.Jti, payload.LicenseId, payload.MachineId, payload.IssuedAt, payload.ExpiresAt ?? 0),
+                    Installed = new InstalledOfflineBundle(payload.Canonical, payload.Jti, payload.LicenseId, payload.MachineId, payload.IssuedAt, payload.ExpiresAt ?? 0),
                     Pending = null,
                     HighWater = trusted,
                 },
@@ -93,6 +94,7 @@ public sealed partial class OfflineActivator
                 throw new StateMissingException("There is no installed offline bundle.");
             }
 
+            RejectRevoked(state);
             var trusted = TrustedNow(state, now);
             var payload = OfflineBundleReader.Open(installed.Bundle, _config.TrustedKeys, liveKeysOnly: false);
             CheckIdentity(payload);
@@ -106,10 +108,29 @@ public sealed partial class OfflineActivator
             _memoHighWater = Math.Max(_memoHighWater, now);
             if (now >= state.HighWater + HighWaterPersistSeconds)
             {
-                Save(state with { HighWater = now }, resetMark: false);
+                PersistHighWater(installed.Jti, now);
             }
 
             return verified;
+        }
+    }
+
+    // The verification above took a while and ran without the store lock, so the record may have changed under it (a
+    // deactivation in another process, say). It is never written back as it was loaded: under the lock it is read again, and only
+    // its time mark is raised.
+    private void PersistHighWater(string jti, long now)
+    {
+        using var storeLock = _backend.AcquireLock();
+        var (fresh, _) = Load();
+        RejectRevoked(fresh);
+        if (fresh.Installed is not { } current || !string.Equals(current.Jti, jti, StringComparison.Ordinal))
+        {
+            throw new StateMissingException("The installed bundle changed while it was being verified.");
+        }
+
+        if (fresh.HighWater < now)
+        {
+            Save(fresh with { HighWater = now }, resetMark: false);
         }
     }
 
