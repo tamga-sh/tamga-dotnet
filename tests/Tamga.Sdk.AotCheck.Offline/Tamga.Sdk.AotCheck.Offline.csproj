@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Publishes a small offline-activation round trip (request, bundle import, verify, deactivation receipt) as a trimmed,
+    Native AOT binary, so CI proves the Offline code path is trimming- and AOT-safe: its hand-written JSON, the ML-DSA
+    verification and the AES-GCM state seal. Like Tamga.Sdk.AotCheck it is not in Tamga.sln (only meaningful under
+    `dotnet publish -r <rid>`) and TreatWarningsAsErrors turns any IL2xxx/IL3xxx warning in what it reaches into a failure.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <PublishAot>true</PublishAot>
+    <TrimmerSingleWarn>false</TrimmerSingleWarn>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <IsPackable>false</IsPackable>
+    <RootNamespace>Tamga.Sdk.AotCheck.Offline</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/Tamga.Sdk/Tamga.Sdk.csproj" />
+  </ItemGroup>
+
+</Project>

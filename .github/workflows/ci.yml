@@ -142,10 +142,18 @@ jobs:
       # The AOT check project is not in Tamga.Sdk.sln (a PublishAot project would make every plain restore
       # need the ILCompiler package), so it gets its own format check here.
       - name: Format check (AOT project)
-        run: dotnet format tests/Tamga.Sdk.AotCheck/Tamga.Sdk.AotCheck.csproj --verify-no-changes
+        run: |
+          dotnet format tests/Tamga.Sdk.AotCheck/Tamga.Sdk.AotCheck.csproj --verify-no-changes
+          dotnet format tests/Tamga.Sdk.AotCheck.Offline/Tamga.Sdk.AotCheck.Offline.csproj --verify-no-changes
 
       - name: Publish (Native AOT)
         run: dotnet publish tests/Tamga.Sdk.AotCheck -c Release -r linux-x64 -o aot-out
 
       - name: Smoke the AOT binary
         run: scripts/hardware-fingerprint-smoke.sh ./aot-out/Tamga.Sdk.AotCheck
+
+      # The same proof for module 21: the offline code path publishes without a trim or AOT warning and runs.
+      - name: Publish and run the offline activation check (Native AOT)
+        run: |
+          dotnet publish tests/Tamga.Sdk.AotCheck.Offline -c Release -r linux-x64 -o aot-offline-out
+          ./aot-offline-out/Tamga.Sdk.AotCheck.Offline
