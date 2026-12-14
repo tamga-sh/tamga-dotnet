@@ -212,7 +212,9 @@ public sealed record JsonApiResourceIdentifier
 {
     /// <summary>The resource type discriminator.</summary>
     [JsonPropertyName("type")]
-    public string Type { get; init; } = "";
+    public string Type { get => _type; init => _type = value ?? ""; }
+
+    private readonly string _type = "";
 
     /// <summary>The resource's unique identifier.</summary>
     [JsonPropertyName("id")]
@@ -232,7 +234,9 @@ public sealed record JsonApiResource<TAttributes>
 {
     /// <summary>The resource type discriminator.</summary>
     [JsonPropertyName("type")]
-    public string Type { get; init; } = "";
+    public string Type { get => _type; init => _type = value ?? ""; }
+
+    private readonly string _type = "";
 
     /// <summary>The resource's unique identifier.</summary>
     [JsonPropertyName("id")]

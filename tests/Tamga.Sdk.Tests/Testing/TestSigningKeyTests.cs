@@ -15,6 +15,7 @@ public sealed class TestSigningKeyTests
         SigningContext.MachineFile,
         SigningContext.OfflineProof,
         SigningContext.ValidationResponse,
+        SigningContext.OfflineBundle,
     };
 
     [Fact]

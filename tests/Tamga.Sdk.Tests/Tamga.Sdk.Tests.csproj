@@ -53,6 +53,20 @@
   </ItemGroup>
 
   <!--
+    Offline activation (module 21) vectors, byte-for-byte copies of tamga-api's tests/fixtures, plus the
+    bundles minted by the server's own encoders (Bundles/). Embedded on the same terms as the fixtures
+    above. See Fixtures/Offline/PROVENANCE.md; do NOT edit or regenerate them.
+  -->
+  <ItemGroup>
+    <EmbeddedResource Include="Fixtures/Offline/*.json">
+      <LogicalName>OfflineFixtures/%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="Fixtures/Offline/Bundles/*">
+      <LogicalName>OfflineFixtures/Bundles/%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
+  </ItemGroup>
+
+  <!--
     Cross-port fingerprint canonicalisation vectors, embedded on the same terms
     as the fixtures above: this file is the shared specification and test suite
     for all eight SDKs, and its digests come from an independent SHA-256

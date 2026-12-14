@@ -143,7 +143,7 @@ public sealed class MachineFile
         try
         {
             StrictJson.Validate(jsonBytes);
-            cert = JsonSerializer.Deserialize<MachineFileCertificate>(jsonBytes, TamgaJsonOptions.Default);
+            cert = JsonSerializer.Deserialize(jsonBytes, FileJsonContext.Default.MachineFileCertificate);
         }
         catch (Exception ex) when (StrictJson.IsInputFailure(ex))
         {
@@ -421,7 +421,7 @@ public sealed class MachineFile
         try
         {
             StrictJson.Validate(jsonBytes);
-            payload = JsonSerializer.Deserialize<MachineFilePayload>(jsonBytes, TamgaJsonOptions.Default);
+            payload = JsonSerializer.Deserialize(jsonBytes, FileJsonContext.Default.MachineFilePayload);
         }
         catch (Exception ex) when (StrictJson.IsInputFailure(ex))
         {
