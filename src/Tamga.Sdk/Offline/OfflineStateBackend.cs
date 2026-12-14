@@ -30,7 +30,11 @@ public interface IOfflineStateBackend
     /// holder, in this process and in others, until it is disposed; a backend whose store only one process can reach may use
     /// its own mutex (the in-memory backend does). The activator never takes it twice at once.
     /// </summary>
-    /// <exception cref="IOException">The lock could not be taken.</exception>
+    /// <remarks>
+    /// May block: the file backend waits up to 10 seconds for another holder. Read-only calls of the activator do not take it.
+    /// </remarks>
+    /// <exception cref="IOException">The lock could not be taken (it stayed taken past the backend's bound, or the store cannot lock).</exception>
+    /// <exception cref="UnauthorizedAccessException">The store is not writable by this account.</exception>
     public IDisposable AcquireLock();
 }
 
@@ -41,13 +45,14 @@ public interface IOfflineStateBackend
 public sealed class MemoryOfflineStateBackend : IOfflineStateBackend
 {
     private readonly object _gate = new();
+    private readonly SemaphoreSlim _writers = new(1, 1);
     private byte[]? _data;
 
     /// <inheritdoc/>
     public IDisposable AcquireLock()
     {
-        Monitor.Enter(_gate);
-        return new Releaser(_gate);
+        _writers.Wait();
+        return new Releaser(_writers);
     }
 
     /// <inheritdoc/>
@@ -69,7 +74,8 @@ public sealed class MemoryOfflineStateBackend : IOfflineStateBackend
         }
     }
 
-    private sealed class Releaser(object gate) : IDisposable
+    // A semaphore, not a monitor: the lock may be let go from another thread than the one that took it (an async caller).
+    private sealed class Releaser(SemaphoreSlim writers) : IDisposable
     {
         private int _released;
 
@@ -77,7 +83,7 @@ public sealed class MemoryOfflineStateBackend : IOfflineStateBackend
         {
             if (Interlocked.Exchange(ref _released, 1) == 0)
             {
-                Monitor.Exit(gate);
+                writers.Release();
             }
         }
     }

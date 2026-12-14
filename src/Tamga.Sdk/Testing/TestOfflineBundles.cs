@@ -10,6 +10,13 @@ namespace Tamga.Sdk.Testing;
 /// <remarks><b>TEST ONLY.</b> See <see cref="TestSigningKey"/>: never ship a test public key or use it with real data.</remarks>
 public sealed record TestOfflineBundleOptions
 {
+    // The generated ToString would print the licence key (and the inner files); a test log is still a log.
+    private bool PrintMembers(StringBuilder builder)
+    {
+        builder.Append("LicenseKey = ***, LicenseId = ").Append(LicenseId).Append(", MachineId = ").Append(MachineId).Append(", Jti = ").Append(Jti);
+        return true;
+    }
+
     /// <summary>The licence key the inner files are encrypted under. Default <see cref="TestDefaults.LicenseKey"/>.</summary>
     public string LicenseKey { get; init; } = TestDefaults.LicenseKey;
 

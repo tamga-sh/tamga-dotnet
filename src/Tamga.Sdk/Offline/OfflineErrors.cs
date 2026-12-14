@@ -134,10 +134,17 @@ public sealed class StateMissingException : OfflineActivationException
 }
 
 /// <summary>The offline configuration or a request input is not usable. Raised before anything is written.</summary>
-public sealed class OfflineConfigurationException : OfflineActivationException
+/// <remarks>
+/// Deliberately not an <see cref="OfflineVerificationException"/>: a caller that catches the verdicts of a licence check (expired,
+/// revoked, damaged state) must not swallow a programming or deployment mistake with them.
+/// </remarks>
+public sealed class OfflineConfigurationException : ArgumentException
 {
     internal OfflineConfigurationException(string message)
-        : base("OFFLINE_CONFIG", message)
+        : base(message)
     {
     }
+
+    /// <summary>The stable, cross-SDK error name: <c>OFFLINE_CONFIG</c>.</summary>
+    public string Code => "OFFLINE_CONFIG";
 }

@@ -98,7 +98,7 @@ public sealed class OfflineRequestVectorTests
         var inputs = payload.AsObject();
 
         // Build from whatever the vector decodes to; only the one invalid member differs from a valid request.
-        Assert.ThrowsAny<OfflineActivationException>(() => OfflineRequestBuilder.Build(FieldsOf(inputs)));
+        Assert.ThrowsAny<ArgumentException>(() => OfflineRequestBuilder.Build(FieldsOf(inputs)));
     }
 
     [Fact]
