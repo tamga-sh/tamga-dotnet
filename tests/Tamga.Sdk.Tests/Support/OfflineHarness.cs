@@ -30,6 +30,9 @@ internal sealed class ProbeBackend : IOfflineStateBackend
     /// <summary>Makes taking the lock fail, the way a stuck lock file does.</summary>
     public bool FailLock { get; set; }
 
+    /// <summary>What a failing lock throws (default an <see cref="IOException"/>).</summary>
+    public Exception LockFailure { get; set; } = new IOException("the lock stayed taken");
+
     /// <summary>Makes the record read as absent, as if it vanished under the caller.</summary>
     public bool HideRecord { get; set; }
 
@@ -37,7 +40,7 @@ internal sealed class ProbeBackend : IOfflineStateBackend
     {
         if (FailLock)
         {
-            throw new IOException("the lock stayed taken");
+            throw LockFailure;
         }
 
         Locks++;

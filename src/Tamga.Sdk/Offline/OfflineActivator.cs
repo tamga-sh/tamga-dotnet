@@ -15,7 +15,11 @@ namespace Tamga.Sdk.Offline;
 /// <see cref="CreateRequest"/> only when nothing is. Never mint a new request on every start.
 /// </para>
 /// <para>
-/// Safe for concurrent use inside one process. Two processes sharing one state store are not coordinated.
+/// Safe for concurrent use, in one process and across processes that share one state store: every change is a read-modify-write
+/// under the backend's store lock (<see cref="IOfflineStateBackend.AcquireLock"/>). <b>The API is synchronous and can block</b>: a
+/// call that changes the state waits for that lock, up to the file backend's 10 seconds, and then throws <see cref="IOException"/>;
+/// the read-only calls (<see cref="Status"/>, <see cref="PendingRequest"/>, <see cref="TrustedNow()"/>) never wait for it. On a UI,
+/// ASP.NET or other latency-sensitive thread run the changing calls through <c>Task.Run</c>.
 /// </para>
 /// <para>
 /// <b>What the sealed state does and does not protect.</b> It stops third parties and casual edits. It does not stop the
@@ -46,6 +50,9 @@ public sealed partial class OfflineActivator
     private readonly string? _pageBaseUrl;
     private readonly long _toleranceSeconds;
     private long _memoHighWater;
+
+    // Read by the calls that take no lock, so every access is a volatile one.
+    private long MemoMark => Volatile.Read(ref _memoHighWater);
 
     /// <summary>Validates <paramref name="config"/> and creates an activator. Nothing is read or written yet.</summary>
     /// <exception cref="OfflineConfigurationException">The configuration is not usable.</exception>
@@ -103,37 +110,31 @@ public sealed partial class OfflineActivator
     /// <exception cref="StateTamperedException">The state record is damaged.</exception>
     public DateTimeOffset TrustedNow()
     {
-        lock (_gate)
-        {
-            var (state, _) = Load();
-            return DateTimeOffset.FromUnixTimeSeconds(TrustedNow(state, SystemNow()));
-        }
+        var (state, _) = Load();
+        return DateTimeOffset.FromUnixTimeSeconds(TrustedNow(state, SystemNow()));
     }
 
     /// <summary>Reports where this machine is in the offline flow without verifying anything.</summary>
     /// <exception cref="StateTamperedException">The state record is damaged.</exception>
     public OfflineStatus Status()
     {
-        lock (_gate)
+        var (state, _) = Load();
+        RejectRevoked(state);
+        var pending = state.LivePending(SystemNow());
+        var outstanding = state.Receipts.Count > 0;
+        if (state.Installed is { } installed)
         {
-            var (state, _) = Load();
-            RejectRevoked(state);
-            var pending = state.LivePending(SystemNow());
-            var outstanding = state.Receipts.Count > 0;
-            if (state.Installed is { } installed)
-            {
-                return new OfflineStatus(
-                    OfflineStatusState.Installed,
-                    pending?.Kind,
-                    installed.Exp == 0 ? null : DateTimeOffset.FromUnixTimeSeconds(installed.Exp),
-                    outstanding);
-            }
-
-            var status = pending is not null
-                ? OfflineStatusState.Pending
-                : outstanding || state.Tombstones.Count > 0 ? OfflineStatusState.Tombstoned : OfflineStatusState.None;
-            return new OfflineStatus(status, pending?.Kind, null, outstanding);
+            return new OfflineStatus(
+                OfflineStatusState.Installed,
+                pending?.Kind,
+                installed.Exp == 0 ? null : DateTimeOffset.FromUnixTimeSeconds(installed.Exp),
+                outstanding);
         }
+
+        var status = pending is not null
+            ? OfflineStatusState.Pending
+            : outstanding || state.Tombstones.Count > 0 ? OfflineStatusState.Tombstoned : OfflineStatusState.None;
+        return new OfflineStatus(status, pending?.Kind, null, outstanding);
     }
 
     /// <summary>
@@ -144,13 +145,10 @@ public sealed partial class OfflineActivator
     /// <exception cref="OfflineNoPendingRequestException">None is waiting, or the last one expired.</exception>
     public OfflineRequest PendingRequest()
     {
-        lock (_gate)
-        {
-            var (state, _) = Load();
-            return state.LivePending(SystemNow()) is { } pending
-                ? Show(pending.Kind, pending.Text)
-                : throw new OfflineNoPendingRequestException();
-        }
+        var (state, _) = Load();
+        return state.LivePending(SystemNow()) is { } pending
+            ? Show(pending.Kind, pending.Text)
+            : throw new OfflineNoPendingRequestException();
     }
 
     /// <summary>Drops the waiting activation or renewal request, so that the next <see cref="CreateRequest"/> makes a new one (for example after the page answered <c>OFFLINE_REQUEST_EXPIRED</c>). Does nothing when none is waiting.</summary>
@@ -239,7 +237,7 @@ public sealed partial class OfflineActivator
         }
         catch (StateTamperedException) when (kind == OfflineRequestKind.Activate)
         {
-            _memoHighWater = 0;
+            Volatile.Write(ref _memoHighWater, 0);
             return (new OfflineStateRecord(), false);
         }
     }
@@ -299,7 +297,7 @@ public sealed partial class OfflineActivator
             (state, _) = Load();
             if (state.Installed is not { } installed)
             {
-                return ReshowLastReceipt(state);
+                return ReshowLastReceipt(state, holdsLock: true);
             }
 
             if (state.Receipts.Count >= OfflineStateRecord.MaxReceipts)
@@ -307,7 +305,7 @@ public sealed partial class OfflineActivator
                 throw new OfflineReceiptLimitException();
             }
 
-            var now = SystemNow();
+            var now = ReceiptClock(state);
             var built = OfflineRequestBuilder.Build(Fields(OfflineRequestKind.Deactivate, installed.LicenseId, installed.MachineId, new OfflineMachineInfo(), now));
             var next = state.WithTombstone(installed.Jti) with
             {
@@ -320,7 +318,9 @@ public sealed partial class OfflineActivator
         }
     }
 
-    private OfflineRequest ReshowLastReceipt(OfflineStateRecord state)
+    // holdsLock: the caller already holds the store lock, which is not re-entrant (a second open of the lock file from the same
+    // process waits for the first), so a path that holds it re-mints in place and never goes through RemintUnderLock.
+    private OfflineRequest ReshowLastReceipt(OfflineStateRecord state, bool holdsLock = false)
     {
         if (state.Receipts.Count == 0)
         {
@@ -330,7 +330,7 @@ public sealed partial class OfflineActivator
         var now = ReceiptClock(state);
         if (state.Receipts.Any(r => IsStale(r, now)))
         {
-            state = RemintUnderLock(now);
+            state = holdsLock ? FreshReceipts(state, now) : RemintUnderLock(now);
         }
 
         return Show(OfflineRequestKind.Deactivate, state.Receipts[^1].Text);
@@ -392,7 +392,7 @@ public sealed partial class OfflineActivator
 
     // The time a stored receipt is judged against: the system clock, never behind the highest time already seen. It does not throw
     // on a rolled-back clock, since a receipt that is waiting for delivery must stay listable.
-    private long ReceiptClock(OfflineStateRecord state) => Math.Max(SystemNow(), Math.Max(state.HighWater, _memoHighWater));
+    private long ReceiptClock(OfflineStateRecord state) => Math.Max(SystemNow(), Math.Max(state.HighWater, MemoMark));
 
     // Re-reads the record under the store lock and re-mints what is stale there. A lock that cannot be taken is not fatal for a
     // listing: the receipts are still shown, re-minted in memory.
@@ -403,9 +403,10 @@ public sealed partial class OfflineActivator
         {
             storeLock = _backend.AcquireLock();
         }
-        catch (IOException)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            // fall through: nothing can be persisted without the lock
+            // fall through: nothing can be persisted without the lock, and whatever kept it from being taken (a busy lock, a read-only
+            // directory, a backend of the application's own) is no reason to hide receipts that wait for delivery
         }
 
         using (storeLock)
@@ -522,17 +523,17 @@ public sealed partial class OfflineActivator
         var next = state with
         {
             Writes = state.Writes + 1,
-            HighWater = resetMark ? state.HighWater : Math.Max(state.HighWater, _memoHighWater),
+            HighWater = resetMark ? state.HighWater : Math.Max(state.HighWater, MemoMark),
         };
         _backend.Store(_sealer.Seal(next));
-        _memoHighWater = resetMark ? next.HighWater : Math.Max(_memoHighWater, next.HighWater);
+        Volatile.Write(ref _memoHighWater, resetMark ? next.HighWater : Math.Max(MemoMark, next.HighWater));
     }
 
     // sys is the one clock read of the public call that asks: a call never reads the clock twice, so two checks inside
     // it cannot disagree about the time.
     private long TrustedNow(OfflineStateRecord state, long sys)
     {
-        var highWater = Math.Max(state.HighWater, _memoHighWater);
+        var highWater = Math.Max(state.HighWater, MemoMark);
         return sys + _toleranceSeconds < highWater ? throw new ClockRollbackException(sys, highWater) : Math.Max(sys, highWater);
     }
 }

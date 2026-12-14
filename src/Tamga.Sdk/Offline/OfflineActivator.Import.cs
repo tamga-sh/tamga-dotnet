@@ -37,6 +37,10 @@ public sealed partial class OfflineActivator
 
         lock (_gate)
         {
+            // A bundle nothing waits for (or one that was handed back) is refused on a lock-free read, so a failing import never
+            // takes the lock or creates the state directory.
+            CheckAnswersPending(Load().State, payload, SystemNow());
+
             using var storeLock = _backend.AcquireLock();
             var now = SystemNow();
             var (state, _) = Load();
@@ -86,13 +90,13 @@ public sealed partial class OfflineActivator
     {
         lock (_gate)
         {
-            return VerifyRecord(retry: true);
+            return VerifyRecord(SystemNow(), retry: true);
         }
     }
 
-    private VerifiedOffline VerifyRecord(bool retry)
+    // now is the one clock read of the public call: the second pass of A34b judges the fresh record at the same instant.
+    private VerifiedOffline VerifyRecord(long now, bool retry)
     {
-        var now = SystemNow();
         var (state, found) = Load();
         if (!found || state.Installed is not { } installed)
         {
@@ -110,12 +114,12 @@ public sealed partial class OfflineActivator
 
         var kind = payload.Kind == "renew" ? OfflineRequestKind.Renew : OfflineRequestKind.Activate;
         var verified = VerifyFiles(payload, kind, trusted);
-        _memoHighWater = Math.Max(_memoHighWater, now);
+        Volatile.Write(ref _memoHighWater, Math.Max(MemoMark, now));
         if (now >= state.HighWater + HighWaterPersistSeconds && !PersistHighWater(installed.Jti, now))
         {
             // Another activator renewed the bundle while this one was being verified: what was verified is no longer the
             // installed bundle. Once more, from the fresh record; a second change is not chased.
-            return retry ? VerifyRecord(retry: false) : throw new StateMissingException("The installed bundle changed while it was being verified.");
+            return retry ? VerifyRecord(now, retry: false) : throw new IOException("The offline state changed again while the installed bundle was being verified; call again.");
         }
 
         return verified;

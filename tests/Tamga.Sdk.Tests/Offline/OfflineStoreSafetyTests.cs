@@ -93,19 +93,33 @@ public sealed class OfflineStoreSafetyTests : IDisposable
     }
 
     [Fact]
-    public void ASecondRenewalUnderTheRetryIsNotChased()
+    public void ASecondRenewalUnderTheRetryIsARetryableIoErrorNeverStateMissing()
     {
         var h = new OfflineHarness();
         h.Activate();
-        h.Clock.Unix += 60;
+        h.Clock.Unix = OfflineHarness.Start + 200;
+
+        // The verification reads the clock once (start + 200); each renewal lands while the lock is being taken, at an earlier
+        // time of its own, so the record's mark stays far enough behind for the retry to write it again.
+        void RenewAt(long unix)
+        {
+            var back = h.Clock.Unix;
+            h.Clock.Unix = unix;
+            Renew(h);
+            h.Clock.Unix = back;
+        }
+
         h.Backend.BeforeLock = () =>
         {
-            Renew(h);
-            h.Clock.Unix += 100;
-            h.Backend.BeforeLock = () => Renew(h);
+            RenewAt(OfflineHarness.Start + 100);
+            h.Backend.BeforeLock = () => RenewAt(OfflineHarness.Start + 150);
         };
 
-        Assert.Throws<StateMissingException>(() => h.Activator.VerifyInstalled());
+        var ex = Assert.Throws<IOException>(() => h.Activator.VerifyInstalled());
+
+        Assert.Contains("call again", ex.Message, StringComparison.Ordinal);
+        Assert.IsNotType<StateMissingException>(ex);
+        Assert.NotEmpty(h.Activator.VerifyInstalled().Bundle.Jti);
     }
 
     [Fact]
