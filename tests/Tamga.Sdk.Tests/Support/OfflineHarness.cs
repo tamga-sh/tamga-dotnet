@@ -1,0 +1,102 @@
+using Tamga.Sdk.Checkout;
+using Tamga.Sdk.Offline;
+using Tamga.Sdk.Testing;
+
+namespace Tamga.Sdk.Tests.Support;
+
+/// <summary>A clock a test moves by hand.</summary>
+internal sealed class ManualClock(long unixSeconds) : TimeProvider
+{
+    public long Unix { get; set; } = unixSeconds;
+
+    public override DateTimeOffset GetUtcNow() => DateTimeOffset.FromUnixTimeSeconds(Unix);
+}
+
+/// <summary>A backend that counts its writes and can be told to fail them.</summary>
+internal sealed class ProbeBackend : IOfflineStateBackend
+{
+    public MemoryOfflineStateBackend Inner { get; } = new();
+
+    public int Stores { get; private set; }
+
+    public bool FailStores { get; set; }
+
+    public byte[]? Load() => Inner.Load();
+
+    public void Store(byte[] data)
+    {
+        if (FailStores)
+        {
+            throw new IOException("the disk is full");
+        }
+
+        Stores++;
+        Inner.Store(data);
+    }
+}
+
+/// <summary>An activator over a memory state, a manual clock and a test signing key, with the bundle signer next to it.</summary>
+internal sealed class OfflineHarness
+{
+    public const long Start = 1_900_000_000;
+    public const string LicenseKey = TestDefaults.LicenseKey;
+    public const string Fingerprint = TestDefaults.Fingerprint;
+
+    public OfflineHarness(
+        long? now = null,
+        TestSigningKey? key = null,
+        SigningKeySet? keys = null,
+        Func<OfflineConfig, OfflineConfig>? configure = null,
+        string licenseKey = LicenseKey,
+        string fingerprint = Fingerprint)
+    {
+        Clock = new ManualClock(now ?? Start);
+        Key = key ?? TestSigningKey.FromSeed(new byte[32].Select((_, i) => (byte)(i + 1)).ToArray());
+        Backend = new ProbeBackend();
+        var config = new OfflineConfig
+        {
+            AccountId = TestDefaults.AccountId,
+            ProductId = TestDefaults.ProductId,
+            LicenseKey = licenseKey,
+            Fingerprint = fingerprint,
+            TrustedKeys = keys ?? TestSigningKey.CreateKeySet(Key),
+            State = Backend,
+            TimeProvider = Clock,
+        };
+        Config = configure?.Invoke(config) ?? config;
+        Activator = new OfflineActivator(Config);
+    }
+
+    public ManualClock Clock { get; }
+
+    public TestSigningKey Key { get; }
+
+    public ProbeBackend Backend { get; }
+
+    public OfflineConfig Config { get; }
+
+    public OfflineActivator Activator { get; }
+
+    /// <summary>A bundle answering <paramref name="request"/>, issued at the harness clock unless the options say otherwise.</summary>
+    public string Answer(OfflineRequest request, TestOfflineBundleOptions? options = null) =>
+        TestOfflineBundles.Bundle(Key, request.Text, (options ?? new TestOfflineBundleOptions()) with
+        {
+            LicenseKey = Config.LicenseKey,
+            IssuedAt = options?.IssuedAt ?? Clock.GetUtcNow(),
+        });
+
+    /// <summary>Requests and imports an activation, returning the bundle text.</summary>
+    public string Activate(TestOfflineBundleOptions? options = null)
+    {
+        var bundle = Answer(Activator.CreateRequest(OfflineRequestKind.Activate), options);
+        Activator.ImportBundle(bundle);
+        return bundle;
+    }
+
+    /// <summary>Writes a record straight into the state, sealed the way the activator seals it.</summary>
+    public void Seed(OfflineStateRecord state) =>
+        Backend.Inner.Store(new OfflineStateSealer(Config.LicenseKey, Config.AccountId.ToString("D"), Config.ProductId.ToString("D"), Config.Fingerprint!).Seal(state));
+
+    public OfflineStateRecord Peek() =>
+        new OfflineStateSealer(Config.LicenseKey, Config.AccountId.ToString("D"), Config.ProductId.ToString("D"), Config.Fingerprint!).Open(Backend.Inner.Load()!);
+}

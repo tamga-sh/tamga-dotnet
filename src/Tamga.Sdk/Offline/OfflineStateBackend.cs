@@ -1,0 +1,55 @@
+namespace Tamga.Sdk.Offline;
+
+/// <summary>
+/// Stores the one sealed offline-state record of an (account, product). The record is opaque, already encrypted and
+/// authenticated bytes: a backend only has to keep them and give them back.
+/// </summary>
+/// <remarks>
+/// <para>
+/// The default is <see cref="FileOfflineStateBackend"/>. An application can plug in the operating system's keychain
+/// (or any other store) by implementing this interface; a store the user cannot copy or restore from a backup closes
+/// the "restore an older state file" gap that a plain file leaves open (see the README, "Offline activation").
+/// </para>
+/// <para>
+/// Calls on one <see cref="OfflineActivator"/> are serialised, but two processes (or two activators) sharing one store
+/// are not coordinated.
+/// </para>
+/// </remarks>
+public interface IOfflineStateBackend
+{
+    /// <summary>Returns the stored record, or <see langword="null"/> when nothing has been stored yet.</summary>
+    /// <exception cref="StateTamperedException">The stored entry is not a usable record (oversize, not a regular file, a symbolic link).</exception>
+    public byte[]? Load();
+
+    /// <summary>Replaces the record. It must be atomic: after a crash a later <see cref="Load"/> returns the old record or the new one, never a mixture.</summary>
+    public void Store(byte[] data);
+}
+
+/// <summary>
+/// Keeps the record in memory only. For tests and examples: a real application loses its trusted-time mark with the
+/// process. Safe for concurrent use.
+/// </summary>
+public sealed class MemoryOfflineStateBackend : IOfflineStateBackend
+{
+    private readonly object _gate = new();
+    private byte[]? _data;
+
+    /// <inheritdoc/>
+    public byte[]? Load()
+    {
+        lock (_gate)
+        {
+            return (byte[]?)_data?.Clone();
+        }
+    }
+
+    /// <inheritdoc/>
+    public void Store(byte[] data)
+    {
+        ArgumentNullException.ThrowIfNull(data);
+        lock (_gate)
+        {
+            _data = (byte[])data.Clone();
+        }
+    }
+}

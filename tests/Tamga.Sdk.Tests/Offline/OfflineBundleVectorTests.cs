@@ -30,7 +30,8 @@ public sealed class OfflineBundleVectorTests
     public static TheoryData<string> RefusedCases()
     {
         var data = new TheoryData<string>();
-        foreach (var c in Cases.Where(c => (string?)c!["expect"] != "ok"))
+        // empty_trusted_set is a configuration error before any bundle is read (OfflineVectorImportTests).
+        foreach (var c in Cases.Where(c => (string?)c!["expect"] != "ok" && (string?)c["name"] != "empty_trusted_set"))
         {
             data.Add((string)c!["name"]!);
         }
@@ -82,7 +83,6 @@ public sealed class OfflineBundleVectorTests
     [InlineData("wrong_context_licence_file")]
     [InlineData("tampered_signature")]
     [InlineData("signed_by_a_key_not_in_the_set")]
-    [InlineData("empty_trusted_set")]
     [InlineData("over_1_mib_text")]
     [InlineData("wrong_alg_empty")]
     [InlineData("wrong_armour")]

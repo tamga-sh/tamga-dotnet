@@ -1,0 +1,205 @@
+using Tamga.Sdk.Checkout;
+
+namespace Tamga.Sdk.Offline;
+
+public sealed partial class OfflineActivator
+{
+    /// <summary>
+    /// Installs the bundle the offline activation page produced for the pending request, and returns the verified
+    /// licence and machine files. Checks, in this order: the envelope and its ML-DSA-87 signature (an active key of
+    /// <see cref="OfflineConfig.TrustedKeys"/> only; every failure up to here is one opaque
+    /// <see cref="OfflineBundleInvalidException"/>), the account, product and fingerprint, revoked bundles, that the bundle
+    /// answers the pending request, and for a renewal that it continues the installed bundle; then the clock and the
+    /// licence and machine files themselves.
+    /// </summary>
+    /// <remarks>
+    /// The rollback check against the stored time mark is deliberately not applied: a fresh bundle signed by the issuer is better
+    /// evidence of the time than a mark a wrong clock may have inflated, so importing a renewal is how a device recovers from
+    /// <see cref="ClockRollbackException"/>. The bundle's own <c>iat</c> is the floor of the time its files are judged at, and the
+    /// mark is set to <c>max(iat, system clock)</c> afterwards, which may be lower than before. A bundle issued more than 60 seconds
+    /// after the system clock is <see cref="FileNotYetValidException"/>: the device clock is behind and only the user can fix that.
+    /// </remarks>
+    /// <exception cref="OfflineBundleInvalidException">The text is not a valid bundle of this account, or it is malformed once opened.</exception>
+    /// <exception cref="ProductMismatchException">The bundle is for another product.</exception>
+    /// <exception cref="FingerprintMismatchException">The bundle is for another machine.</exception>
+    /// <exception cref="LicenseMismatchException">The bundle is for another licence than <see cref="OfflineConfig.LicenseId"/>.</exception>
+    /// <exception cref="OfflineBundleRevokedException">The bundle was handed back through a deactivation receipt.</exception>
+    /// <exception cref="OfflineNoPendingRequestException">No request is waiting (or it is older than 30 days): a bundle can only be imported once.</exception>
+    /// <exception cref="OfflineNonceMismatchException">The bundle answers a different request.</exception>
+    /// <exception cref="OfflineAlreadyInstalledException">An activation bundle while one is installed.</exception>
+    /// <exception cref="OfflineBundleOutdatedException">A renewal that does not continue the installed bundle or is older than it.</exception>
+    /// <exception cref="FileNotYetValidException">The bundle is dated after the system clock.</exception>
+    /// <exception cref="StateTamperedException">The state record is damaged.</exception>
+    public VerifiedOffline ImportBundle(string bundleText)
+    {
+        ArgumentNullException.ThrowIfNull(bundleText);
+        var payload = OfflineBundleReader.Open(bundleText, _config.TrustedKeys, liveKeysOnly: true);
+        CheckIdentity(payload);
+
+        lock (_gate)
+        {
+            var now = SystemNow();
+            var (state, _) = Load();
+            CheckAnswersPending(state, payload, now);
+            var kind = payload.Kind == "renew" ? OfflineRequestKind.Renew : OfflineRequestKind.Activate;
+            if (kind == OfflineRequestKind.Activate && state.Installed is not null)
+            {
+                throw new OfflineAlreadyInstalledException();
+            }
+
+            CheckContinuity(state, payload, kind);
+            if (payload.IssuedAt > now + BundleIssuedSkewSeconds)
+            {
+                throw new FileNotYetValidException(payload.IssuedAt);
+            }
+
+            var trusted = Math.Max(now, payload.IssuedAt);
+            var verified = VerifyFiles(payload, kind, trusted);
+            Save(
+                state with
+                {
+                    Installed = new InstalledOfflineBundle(bundleText, payload.Jti, payload.LicenseId, payload.MachineId, payload.IssuedAt, payload.ExpiresAt ?? 0),
+                    Pending = null,
+                    HighWater = trusted,
+                },
+                resetMark: true);
+            return verified;
+        }
+    }
+
+    /// <summary>
+    /// Verifies the installed bundle again: call it at every start. Nothing is cached between calls of this method: each opens
+    /// and authenticates the state, checks the envelope signature (any key of the set, so a rotation shipped in a later
+    /// release does not brick an installed bundle), and verifies and decrypts both files at the trusted time. Keep the result
+    /// instead of calling it per operation.
+    /// </summary>
+    /// <remarks>
+    /// The clock is read once. The trusted-time mark is moved forward and persisted at most once a minute; a failed write is
+    /// thrown, because carrying on without it would quietly weaken the rollback protection.
+    /// </remarks>
+    /// <exception cref="StateMissingException">Nothing is installed.</exception>
+    /// <exception cref="StateTamperedException">The state record is damaged.</exception>
+    /// <exception cref="ClockRollbackException">The system clock is behind the highest time seen by more than the tolerance. Importing a renewal recovers.</exception>
+    /// <exception cref="OfflineVerificationException">The installed files no longer verify (expired, wrong key, wrong product, ...).</exception>
+    /// <exception cref="IOException">The state could not be written.</exception>
+    public VerifiedOffline VerifyInstalled()
+    {
+        lock (_gate)
+        {
+            var now = SystemNow();
+            var (state, found) = Load();
+            if (!found || state.Installed is not { } installed)
+            {
+                throw new StateMissingException("There is no installed offline bundle.");
+            }
+
+            var trusted = TrustedNow(state, now);
+            var payload = OfflineBundleReader.Open(installed.Bundle, _config.TrustedKeys, liveKeysOnly: false);
+            CheckIdentity(payload);
+            if (payload.IssuedAt > trusted + BundleIssuedSkewSeconds)
+            {
+                throw new FileNotYetValidException(payload.IssuedAt);
+            }
+
+            var kind = payload.Kind == "renew" ? OfflineRequestKind.Renew : OfflineRequestKind.Activate;
+            var verified = VerifyFiles(payload, kind, trusted);
+            _memoHighWater = Math.Max(_memoHighWater, now);
+            if (now >= state.HighWater + HighWaterPersistSeconds)
+            {
+                Save(state with { HighWater = now }, resetMark: false);
+            }
+
+            return verified;
+        }
+    }
+
+    private void CheckIdentity(OfflineBundlePayload payload)
+    {
+        if (!string.Equals(payload.AccountId, _accountId, StringComparison.Ordinal))
+        {
+            throw new OfflineBundleInvalidException("the bundle belongs to another account");
+        }
+
+        if (!string.Equals(payload.ProductId, _productId, StringComparison.Ordinal))
+        {
+            throw new ProductMismatchException(_config.ProductId, Guid.TryParse(payload.ProductId, out var actual) ? actual : null);
+        }
+
+        if (!OfflineText.ConstantTimeEquals(payload.Fingerprint, _fingerprint))
+        {
+            throw new FingerprintMismatchException();
+        }
+    }
+
+    // A tombstone is looked at before the pending request: a bundle handed back through a deactivation receipt must say
+    // REVOKED, which the pending check would otherwise always pre-empt.
+    private static void CheckAnswersPending(OfflineStateRecord state, OfflineBundlePayload payload, long now)
+    {
+        if (state.HasTombstone(payload.Jti))
+        {
+            throw new OfflineBundleRevokedException();
+        }
+
+        var pending = state.LivePending(now) ?? throw new OfflineNoPendingRequestException();
+        var sameKind = OfflineText.ConstantTimeEquals(OfflineRequestBuilder.KindName(pending.Kind), payload.Kind);
+        var sameNonce = OfflineText.ConstantTimeEquals(pending.Nonce, payload.RequestNonce);
+        var sameDigest = OfflineText.ConstantTimeEquals(pending.Digest, payload.RequestDigest);
+        if (!(sameKind & sameNonce & sameDigest) || payload.IssuedAt < pending.Created - PendingIssuedSkewSeconds)
+        {
+            throw new OfflineNonceMismatchException();
+        }
+    }
+
+    private void CheckContinuity(OfflineStateRecord state, OfflineBundlePayload payload, OfflineRequestKind kind)
+    {
+        if (kind == OfflineRequestKind.Renew)
+        {
+            if (state.Installed is not { } installed
+                || installed.LicenseId != payload.LicenseId
+                || installed.MachineId != payload.MachineId
+                || payload.IssuedAt <= installed.Iat)
+            {
+                throw new OfflineBundleOutdatedException();
+            }
+        }
+
+        if (_licenseId is not null && !string.Equals(_licenseId, payload.LicenseId, StringComparison.Ordinal))
+        {
+            throw new LicenseMismatchException("The bundle was issued for a different licence than the configured one.");
+        }
+    }
+
+    // The existing pair verifier at the trusted time, then the checks that tie the signed envelope to the files it carries.
+    private VerifiedOffline VerifyFiles(OfflineBundlePayload payload, OfflineRequestKind kind, long trustedNow)
+    {
+        var options = new LicenseVerifyOptions
+        {
+            ExpectedProductId = _config.ProductId,
+            ExpectedPolicyIds = _config.PolicyIds,
+            RequireEncrypted = true,
+            TimeProvider = new FixedTimeProvider(trustedNow),
+        };
+        var pair = OfflineFiles.VerifyLicenseAndMachine(payload.LicenseFile, payload.MachineFile, _licenseKey, _fingerprint, _config.TrustedKeys, options);
+        if (!string.Equals(pair.License.License.Id.ToString("D"), payload.LicenseId, StringComparison.Ordinal)
+            || !string.Equals(pair.Machine.Machine.Id.ToString("D"), payload.MachineId, StringComparison.Ordinal)
+            || pair.Machine.Claims.ExpiresAt != payload.ExpiresAt)
+        {
+            throw new OfflineBundleInvalidException("the bundle's files disagree with its signed envelope");
+        }
+
+        var info = new OfflineBundleInfo(
+            kind,
+            payload.Jti,
+            payload.KeyId,
+            pair.License.License.Id,
+            pair.Machine.Machine.Id,
+            DateTimeOffset.FromUnixTimeSeconds(payload.IssuedAt),
+            payload.ExpiresAt is { } exp ? DateTimeOffset.FromUnixTimeSeconds(exp) : null);
+        return new VerifiedOffline(pair.License, pair.Machine, info);
+    }
+
+    private sealed class FixedTimeProvider(long unixSeconds) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => DateTimeOffset.FromUnixTimeSeconds(unixSeconds);
+    }
+}

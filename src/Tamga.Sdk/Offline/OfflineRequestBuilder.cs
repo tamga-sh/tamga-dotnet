@@ -158,17 +158,7 @@ internal static class OfflineRequestBuilder
             RequireUuid("machine_id", f.MachineId);
         }
 
-        var fingerprintBytes = Utf8Length(f.Fingerprint, "the fingerprint");
-        if (fingerprintBytes is < 1 or > MaxFingerprintBytes || f.Fingerprint.Contains('\0'))
-        {
-            throw Invalid($"the fingerprint must be 1 to {MaxFingerprintBytes} bytes of UTF-8 without U+0000");
-        }
-
-        CheckText("fingerprint_meta.scheme", f.Scheme, MaxLabelBytes, optional: false);
-        if (f.Source is not null)
-        {
-            CheckText("fingerprint_meta.source", f.Source, MaxLabelBytes, optional: false);
-        }
+        CheckFingerprint(f.Fingerprint, f.Scheme, f.Source);
 
         if (!IsCanonicalNonce(f.Nonce))
         {
@@ -184,6 +174,22 @@ internal static class OfflineRequestBuilder
         if (m.Cores is < 0 || m.Memory is < 0 || m.Disk is < 0)
         {
             throw Invalid("machine cores, memory and disk cannot be negative");
+        }
+    }
+
+    /// <summary>The fingerprint rule (1 to 255 UTF-8 bytes, no U+0000) and the free-text rule for its scheme and source.</summary>
+    internal static void CheckFingerprint(string fingerprint, string scheme, string? source)
+    {
+        var fingerprintBytes = Utf8Length(fingerprint, "the fingerprint");
+        if (fingerprintBytes is < 1 or > MaxFingerprintBytes || fingerprint.Contains('\0'))
+        {
+            throw Invalid($"the fingerprint must be 1 to {MaxFingerprintBytes} bytes of UTF-8 without U+0000");
+        }
+
+        CheckText("fingerprint_meta.scheme", scheme, MaxLabelBytes, optional: false);
+        if (source is not null)
+        {
+            CheckText("fingerprint_meta.source", source, MaxLabelBytes, optional: false);
         }
     }
 
