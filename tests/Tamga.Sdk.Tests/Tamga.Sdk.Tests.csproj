@@ -58,8 +58,11 @@
     above. See Fixtures/Offline/PROVENANCE.md; do NOT edit or regenerate them.
   -->
   <ItemGroup>
-    <EmbeddedResource Include="Fixtures/Offline/*.json;Fixtures/Offline/Bundles/*">
-      <LogicalName>OfflineFixtures/%(RecursiveDir)%(Filename)%(Extension)</LogicalName>
+    <EmbeddedResource Include="Fixtures/Offline/*.json">
+      <LogicalName>OfflineFixtures/%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="Fixtures/Offline/Bundles/*">
+      <LogicalName>OfflineFixtures/Bundles/%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
   </ItemGroup>
 

@@ -13,16 +13,6 @@ namespace Tamga.Sdk.Tests.Offline;
 /// </summary>
 public sealed class OfflineVectorImportTests
 {
-    /// <summary>
-    /// Vectors that are known defective at the pinned fixture commit, with the refusal they currently produce. This test FAILS as
-    /// soon as the vector is fixed (re-copy the fixtures, then delete the entry): a pin must not outlive its defect.
-    /// </summary>
-    private static readonly Dictionary<string, string> KnownDefects = new()
-    {
-        // Its machine file still carries exp 1796083200 while meta.exp is absent, so the envelope and the files disagree.
-        ["valid_renew_without_exp"] = "OFFLINE_BUNDLE_INVALID",
-    };
-
     public static TheoryData<string> ValidCases()
     {
         var data = new TheoryData<string>();
@@ -76,14 +66,6 @@ public sealed class OfflineVectorImportTests
         var (harness, vector, attributes, iat) = Arrange(name);
         var bundle = (string)vector["bundle"]!;
 
-        if (KnownDefects.TryGetValue(name, out var refusal))
-        {
-            var ex = Assert.ThrowsAny<OfflineActivationException>(() => harness.Activator.ImportBundle(bundle));
-            Assert.Equal(refusal, ex.Code);
-            Assert.Contains("disagree", ex.Message, StringComparison.Ordinal);
-            return;
-        }
-
         var verified = harness.Activator.ImportBundle(bundle);
         var again = harness.Activator.VerifyInstalled();
 
@@ -92,17 +74,6 @@ public sealed class OfflineVectorImportTests
         Assert.Equal(DateTimeOffset.FromUnixTimeSeconds(iat), verified.Bundle.IssuedAt);
         Assert.Equal(verified.Bundle, again.Bundle);
         Assert.Equal(OfflineStatusState.Installed, harness.Activator.Status().State);
-    }
-
-    [Fact]
-    public void EveryKnownDefectIsStillADefect()
-    {
-        // A pin is only valid while its vector is broken: this goes red the moment a fixed vector is copied in.
-        foreach (var name in KnownDefects.Keys)
-        {
-            var (harness, vector, _, _) = Arrange(name);
-            Assert.ThrowsAny<OfflineActivationException>(() => harness.Activator.ImportBundle((string)vector["bundle"]!));
-        }
     }
 
     [Fact]
