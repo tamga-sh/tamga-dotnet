@@ -214,8 +214,12 @@ public sealed class FileOfflineStateBackendHardeningTests : IDisposable
         Assert.Empty(backend.Load()!);
     }
 
-    [Fact]
-    public void AnEntryThatTheFileSystemReportsAsNotOpenableIsDamage()
+    [Theory]
+    [InlineData(6)]
+    [InlineData(45)]
+    [InlineData(95)]
+    [InlineData(102)]
+    public void AnEntryThatTheFileSystemReportsAsNotOpenableIsDamage(int errno)
     {
         var dir = Dir("empty-enxio");
         Directory.CreateDirectory(dir);
@@ -223,7 +227,7 @@ public sealed class FileOfflineStateBackendHardeningTests : IDisposable
         var backend = new FileOfflineStateBackend(dir, TimeProvider.System, _ => { }, () => false)
         {
             TypeProbe = _ => throw GenericIo,
-            Opener = _ => throw new IOException("No such device or address", 6),
+            Opener = _ => throw new IOException("Operation not supported", errno),
         };
 
         Assert.Throws<StateTamperedException>(() => backend.Load());

@@ -410,7 +410,11 @@ public sealed class FileOfflineStateBackend : IOfflineStateBackend
     private static class Entry
     {
         private const int GenericIoError = unchecked((int)0x80131620);
+        // errno values of opening a socket: ENXIO on Linux, ENOTSUP on macOS; EOPNOTSUPP is the same family on both.
         private const int NoSuchDeviceOrAddress = 6;
+        private const int MacNotSupported = 45;
+        private const int LinuxOpNotSupported = 95;
+        private const int MacOpNotSupported = 102;
 
         // What is at the path, without following a link. A missing path (and a link to nothing is not missing) reads as
         // attributes -1. Only a symbolic link or a junction counts as a link (LinkTarget): a cloud placeholder or another
@@ -450,13 +454,13 @@ public sealed class FileOfflineStateBackend : IOfflineStateBackend
             catch (IOException ex) when (ex.HResult == GenericIoError)
             {
                 // The writer refuses a socket (or another entry type it cannot archive) with a plain IOException; a failure to open
-                // a file carries the operating system's own code instead. Ask the file system itself: opening a socket is ENXIO.
+                // a file carries the operating system's own code instead. Ask the file system itself: opening a socket is ENXIO, ENOTSUP or EOPNOTSUPP.
                 try
                 {
                     using var handle = open(path);
                     return true;
                 }
-                catch (IOException probe) when (probe.HResult == NoSuchDeviceOrAddress)
+                catch (IOException probe) when (probe.HResult is NoSuchDeviceOrAddress or MacNotSupported or LinuxOpNotSupported or MacOpNotSupported)
                 {
                     return false;
                 }
