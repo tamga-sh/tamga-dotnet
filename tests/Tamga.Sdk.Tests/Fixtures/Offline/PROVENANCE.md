@@ -7,12 +7,11 @@ Byte-for-byte copies of the shared cross-SDK vectors. Do not edit or regenerate 
 | `offline-request-v1.json` | `tests/fixtures/offline-request-v1.json` | `1cb9793433e4b3b94ab0297e28e149255a47914adb8817965d8926829d42ec14` |
 | `offline-bundle-v1.json` | `tests/fixtures/offline-bundle-v1.json` | `081d93ee528b37dbcfef91edf20422d23e9e36b64b640211acc18a6fa2643f6e` |
 
-- Source repository: `tamga-api-internal`, branch `feat/offline-activation-contract`, commit
-  `c7fb0ae` (PR-A1 head: the regenerated `valid_renew_without_exp`).
-  `offline-request-v1.json` is unchanged since `c2fa94720af40891e6ac97e314a0f5057f932f56`.
-- Pending: the merged PR-A1 commit. When the orchestrator sends it, this file is updated and the two
-  files above are confirmed byte-equal to that commit (`Offline/OfflineVectorProvenanceTests` pins the
-  hashes in this table and the `Bundles/` table below).
+- Source repository: `tamga-api-internal`, `main` at the merged PR-A1 commit
+  `75d878416fa127e7bcaafadb7d57d39adb5365db`. Both files above were compared with `cmp` against
+  `git show 75d878416fa127e7bcaafadb7d57d39adb5365db:tests/fixtures/<file>` and are byte-identical (same SHA-256 as the
+  pre-merge head `c7fb0ae` they were first copied from), so `Offline/OfflineVectorProvenanceTests` pins the hashes in this
+  table and the `Bundles/` table below.
 - Generator: `tests/fixtures/generate_ml_dsa_vectors.py` in `tamga-api`, using Python `cryptography`,
   an ML-DSA implementation independent of both the server (aws-lc-rs) and this SDK (BouncyCastle).
 - Verify-only: ML-DSA signing is randomised, so a test verifies the committed signatures and never

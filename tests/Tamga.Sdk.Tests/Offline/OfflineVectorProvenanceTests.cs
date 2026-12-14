@@ -32,16 +32,14 @@ public sealed partial class OfflineVectorProvenanceTests
     }
 
     [Fact]
-    public void ProvenanceNamesTheSourceCommitAndBranch()
+    public void ProvenanceNamesTheMergedSourceCommit()
     {
         var text = ProvenanceText();
 
-        Assert.Contains("feat/offline-activation-contract", text, StringComparison.Ordinal);
-        Assert.Matches(CommitPattern(), text);
+        Assert.Contains("`main`", text, StringComparison.Ordinal);
+        Assert.Contains("`75d878416fa127e7bcaafadb7d57d39adb5365db`", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("Pending", text, StringComparison.Ordinal);
     }
-
-    [GeneratedRegex(@"commit\s+`[0-9a-f]{7,40}`")]
-    private static partial Regex CommitPattern();
 
     private static string ProvenanceText()
     {
