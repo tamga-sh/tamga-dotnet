@@ -455,11 +455,15 @@ public sealed record LicenseFileClaims
 
     /// <summary>Unique per checkout — usable for replay detection.</summary>
     [JsonPropertyName("jti")]
-    public string Id { get; init; } = string.Empty;
+    public string Id { get => _id; init => _id = value ?? string.Empty; }
+
+    private readonly string _id = string.Empty;
 
     /// <summary>Identifies the signing key, so a file survives a key rotation.</summary>
     [JsonPropertyName("kid")]
-    public string KeyId { get; init; } = string.Empty;
+    public string KeyId { get => _keyId; init => _keyId = value ?? string.Empty; }
+
+    private readonly string _keyId = string.Empty;
 }
 
 /// <summary>
