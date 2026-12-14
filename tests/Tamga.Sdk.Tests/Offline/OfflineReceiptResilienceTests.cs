@@ -154,4 +154,86 @@ public sealed class OfflineReceiptResilienceTests
 
         Assert.Equal(stores, h.Backend.Stores);
     }
+
+    [Fact]
+    public void ReShowingAReceiptNeedsNoLock()
+    {
+        var (h, _) = WithAReceipt();
+        var stored = h.Peek().Receipts[0].Text;
+        h.Backend.FailLock = true;
+
+        var shown = h.Activator.CreateDeactivationReceipt();
+
+        Assert.Equal(stored, shown.Text);
+    }
+
+    [Fact]
+    public void ReShowingAStaleReceiptWithAStuckLockReturnsAFreshOneAndStoresNothing()
+    {
+        var (h, _) = WithAReceipt();
+        var stored = h.Peek().Receipts[0].Text;
+        h.Clock.Unix += Week + 1;
+        h.Backend.FailLock = true;
+        var stores = h.Backend.Stores;
+
+        var shown = h.Activator.CreateDeactivationReceipt();
+
+        Assert.NotEqual(stored, shown.Text);
+        Assert.Equal(stores, h.Backend.Stores);
+        Assert.Equal(shown.Text, h.Activator.CreateDeactivationReceipt().Text);
+    }
+
+    [Fact]
+    public void RefusalsAndTheRequestThatAlreadyWaitsNeverTakeTheLock()
+    {
+        var h = new OfflineHarness();
+        Assert.Throws<StateMissingException>(() => h.Activator.CreateRequest(OfflineRequestKind.Renew));
+        Assert.Throws<StateMissingException>(() => h.Activator.CreateDeactivationReceipt());
+        Assert.Equal(0, h.Backend.Locks);
+
+        var first = h.Activator.CreateRequest(OfflineRequestKind.Activate);
+        var locks = h.Backend.Locks;
+        h.Backend.FailLock = true;
+
+        Assert.Equal(first.Text, h.Activator.CreateRequest(OfflineRequestKind.Activate).Text);
+        h.Backend.FailLock = false;
+        h.Activator.ImportBundle(h.Answer(first));
+        Assert.Throws<OfflineAlreadyInstalledException>(() => h.Activator.CreateRequest(OfflineRequestKind.Activate));
+        h.Activator.CreateRequest(OfflineRequestKind.Renew);
+        locks = h.Backend.Locks;
+        h.Backend.FailLock = true;
+        h.Activator.CreateRequest(OfflineRequestKind.Renew);
+        Assert.Equal(locks, h.Backend.Locks);
+    }
+
+    [Fact]
+    public void ARefusalOnAFreshDirectoryCreatesNeitherTheDirectoryNorTheLockFile()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "tamga-offline-refusal-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var h = new OfflineHarness(configure: c => new OfflineConfig
+            {
+                AccountId = c.AccountId,
+                ProductId = c.ProductId,
+                LicenseKey = c.LicenseKey,
+                Fingerprint = c.Fingerprint,
+                TrustedKeys = c.TrustedKeys,
+                TimeProvider = c.TimeProvider,
+                State = new FileOfflineStateBackend(dir),
+            });
+
+            Assert.Throws<StateMissingException>(() => h.Activator.CreateRequest(OfflineRequestKind.Renew));
+            Assert.Throws<StateMissingException>(() => h.Activator.CreateDeactivationReceipt());
+
+            Assert.False(Directory.Exists(dir));
+        }
+        finally
+        {
+            if (Directory.Exists(dir))
+            {
+                Directory.Delete(dir, recursive: true);
+            }
+        }
+    }
 }

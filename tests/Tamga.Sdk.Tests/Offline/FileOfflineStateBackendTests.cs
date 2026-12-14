@@ -134,6 +134,14 @@ public sealed class FileOfflineStateBackendTests : IDisposable
             try
             {
                 Assert.InRange(backend.Load()!.Length, 100, 106);
+
+                // Windows refuses to replace a file while a handle is open on it, and answers the writer with its bounded
+                // retry (5 x 50 ms). A reader that never lets go for longer than that is not the case under test (a
+                // replacement landing between a reader's look and its open), so it yields between reads there.
+                if (OperatingSystem.IsWindows())
+                {
+                    await Task.Delay(1);
+                }
             }
             catch (Exception ex)
             {

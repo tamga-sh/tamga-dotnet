@@ -20,20 +20,15 @@ internal static class OfflineBase64Url
 
         var padded = text.Replace('-', '+').Replace('_', '/');
         padded = padded.PadRight(padded.Length + ((4 - (padded.Length % 4)) % 4), '=');
-        try
-        {
-            var decoded = Convert.FromBase64String(padded);
-            if (!string.Equals(Encode(decoded), text, StringComparison.Ordinal))
-            {
-                return false;
-            }
-
-            bytes = decoded;
-            return true;
-        }
-        catch (FormatException)
+        // The characters and the length were checked above, so the decoder cannot refuse this text; what is left to rule
+        // out is a spelling the encoder would never write (stray bits in the last character).
+        var decoded = Convert.FromBase64String(padded);
+        if (!string.Equals(Encode(decoded), text, StringComparison.Ordinal))
         {
             return false;
         }
+
+        bytes = decoded;
+        return true;
     }
 }

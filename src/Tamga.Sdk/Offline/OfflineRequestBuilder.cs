@@ -340,7 +340,8 @@ internal static class OfflineRequestBuilder
         json.Append('}');
     }
 
-    // serde_json's escaping: the quote, the backslash and the C0 controls; every other character is written raw.
+    // serde_json's escaping: the quote, the backslash and the C0 controls; every other character is written raw. The fingerprint
+    // may hold control characters (only U+0000 is refused), so every case here is reachable.
     private static void AppendString(StringBuilder json, string value)
     {
         json.Append('"');

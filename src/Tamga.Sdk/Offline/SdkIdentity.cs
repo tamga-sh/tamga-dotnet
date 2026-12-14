@@ -5,12 +5,12 @@ namespace Tamga.Sdk.Offline;
 /// <summary>The <c>sdk</c> member of an offline request: <c>tamga-dotnet/&lt;version&gt;</c>.</summary>
 internal static class SdkIdentity
 {
-    public static string Value { get; } = "tamga-dotnet/" + Version();
+    public static string Value { get; } = Compose(typeof(SdkIdentity).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion);
 
-    private static string Version()
+    // The build metadata after '+' (a commit hash) is not part of the identity, and an assembly without a version reads 0.0.0.
+    internal static string Compose(string? informationalVersion)
     {
-        var informational = typeof(SdkIdentity).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
-        var version = informational is null ? null : informational.Split('+')[0].Trim();
-        return string.IsNullOrEmpty(version) ? "0.0.0" : version;
+        var version = informationalVersion?.Split('+')[0].Trim();
+        return "tamga-dotnet/" + (string.IsNullOrEmpty(version) ? "0.0.0" : version);
     }
 }

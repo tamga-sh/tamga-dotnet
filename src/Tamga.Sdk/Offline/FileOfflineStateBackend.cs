@@ -45,15 +45,17 @@ public sealed class FileOfflineStateBackend : IOfflineStateBackend
     private readonly TimeProvider _time;
     private readonly Action<TimeSpan> _sleep;
     private readonly Func<bool> _isWindows;
+    private readonly Action<string, string> _move;
+    private readonly Action<FileStream> _lockByte;
 
     /// <summary>Creates a backend that stores its record in <paramref name="directory"/>. Nothing is touched on disk: the directory is created by the first <see cref="Store"/>.</summary>
     /// <exception cref="OfflineConfigurationException"><paramref name="directory"/> is empty.</exception>
     public FileOfflineStateBackend(string directory)
-        : this(directory, TimeProvider.System, Thread.Sleep, OperatingSystem.IsWindows)
+        : this(directory, TimeProvider.System, Thread.Sleep, OperatingSystem.IsWindows, null, null)
     {
     }
 
-    internal FileOfflineStateBackend(string directory, TimeProvider time, Action<TimeSpan> sleep, Func<bool> isWindows)
+    internal FileOfflineStateBackend(string directory, TimeProvider time, Action<TimeSpan> sleep, Func<bool> isWindows, Action<string, string>? move = null, Action<FileStream>? lockByte = null)
     {
         if (string.IsNullOrWhiteSpace(directory))
         {
@@ -64,6 +66,8 @@ public sealed class FileOfflineStateBackend : IOfflineStateBackend
         _time = time;
         _sleep = sleep;
         _isWindows = isWindows;
+        _move = move ?? ((from, to) => File.Move(from, to, overwrite: true));
+        _lockByte = lockByte ?? LockByte;
     }
 
     internal TimeSpan LockWait { get; init; } = DefaultLockTimeout;
@@ -133,59 +137,22 @@ public sealed class FileOfflineStateBackend : IOfflineStateBackend
         // The path was judged above only to refuse what must never be opened (a link, a directory, a pipe, a device).
         // Everything after is judged on the opened handle alone: the earlier look is never compared with it, so a file that a
         // concurrent Store legitimately renamed over the record in between is read, not reported as tampering.
-        SafeFileHandle handle;
-        try
+        using var handle = File.OpenHandle(StatePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, FileOptions.SequentialScan);
+        using var stream = new FileStream(handle, FileAccess.Read, bufferSize: 1, isAsync: false);
+        using var record = new MemoryStream();
+        var chunk = new byte[8192];
+        int read;
+        while ((read = stream.Read(chunk)) > 0)
         {
-            handle = File.OpenHandle(StatePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, FileOptions.SequentialScan);
-        }
-        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
-        {
-            return null;
-        }
-
-        using (handle)
-        {
-            return ReadAll(handle);
-        }
-    }
-
-    private static byte[] ReadAll(SafeFileHandle handle)
-    {
-        long length;
-        try
-        {
-            length = RandomAccess.GetLength(handle);
-        }
-        catch (NotSupportedException)
-        {
-            // A pipe or other handle that cannot seek is not a regular file.
-            throw new StateTamperedException("the state path is not a regular file");
-        }
-
-        if (length > MaxStateFileBytes)
-        {
-            throw new StateTamperedException($"the state file is larger than {MaxStateFileBytes} bytes");
-        }
-
-        var data = new byte[length];
-        var read = 0;
-        while (read < data.Length)
-        {
-            var n = RandomAccess.Read(handle, data.AsSpan(read), read);
-            if (n == 0)
+            if (record.Length + read > MaxStateFileBytes)
             {
-                throw new StateTamperedException("the state file shrank while it was being read");
+                throw new StateTamperedException($"the state file is larger than {MaxStateFileBytes} bytes");
             }
 
-            read += n;
+            record.Write(chunk, 0, read);
         }
 
-        if (RandomAccess.Read(handle, new byte[1], length) > 0)
-        {
-            throw new StateTamperedException("the state file grew while it was being read");
-        }
-
-        return data;
+        return record.ToArray();
     }
 
     /// <inheritdoc/>
@@ -206,7 +173,7 @@ public sealed class FileOfflineStateBackend : IOfflineStateBackend
         try
         {
             WriteTemp(temp, data);
-            RetryRename(() => File.Move(temp, StatePath, overwrite: true));
+            RetryRename(() => _move(temp, StatePath));
         }
         catch
         {
@@ -232,11 +199,7 @@ public sealed class FileOfflineStateBackend : IOfflineStateBackend
                     // Opening with no sharing is the cross-process lock; locking the byte as well makes a file system that
                     // cannot lock at all fail here, loudly, instead of silently leaving the store unprotected.
                     RequireRegularLockFile(path);
-                    if (!OperatingSystem.IsMacOS())
-                    {
-                        stream.Lock(0, 1);
-                    }
-
+                    _lockByte(stream);
                     return stream;
                 }
                 catch (Exception ex) when (ex is IOException or NotSupportedException or PlatformNotSupportedException)
@@ -245,11 +208,11 @@ public sealed class FileOfflineStateBackend : IOfflineStateBackend
                     throw new LockUnsupportedException($"The file system of {_directory} cannot lock {LockFileName}, so the offline state cannot be changed safely.", ex);
                 }
             }
-            catch (IOException ex) when (ex is not LockUnsupportedException && Stopwatch.GetTimestamp() < deadline && IsContention(path))
+            catch (IOException ex) when (ex is not LockUnsupportedException && Stopwatch.GetTimestamp() < deadline)
             {
                 _sleep(LockRetryDelay);
             }
-            catch (IOException ex) when (ex is not LockUnsupportedException && IsContention(path))
+            catch (IOException ex) when (ex is not LockUnsupportedException)
             {
                 throw new IOException($"The offline state lock {path} stayed taken for {LockWait.TotalSeconds} seconds.", ex);
             }
@@ -267,19 +230,32 @@ public sealed class FileOfflineStateBackend : IOfflineStateBackend
         }
     }
 
-    private static FileStream OpenLockFile(string path)
+    // macOS has no byte-range lock on a FileStream; there the open with no sharing is the whole lock.
+    private static void LockByte(FileStream stream)
     {
-        var options = new FileStreamOptions { Mode = FileMode.OpenOrCreate, Access = FileAccess.ReadWrite, Share = FileShare.None, BufferSize = 1 };
+        if (!OperatingSystem.IsMacOS())
+        {
+            stream.Lock(0, 1);
+        }
+    }
+
+    // No sharing, and 0600 where the file system has modes.
+    private static FileStreamOptions PrivateFile(FileMode mode, FileAccess access)
+    {
+        var options = new FileStreamOptions { Mode = mode, Access = access, Share = FileShare.None, BufferSize = 1 };
         if (!OperatingSystem.IsWindows())
         {
             options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
         }
 
-        return new FileStream(path, options);
+        return options;
     }
 
-    // A taken lock is an IOException from the open; a refused path or a file system without locks is also one, but must not be waited for.
-    private static bool IsContention(string path) => Entry.KindOf(new FileInfo(path)) is EntryKind.Regular or EntryKind.Missing;
+    private static FileStream OpenLockFile(string path)
+    {
+        var options = PrivateFile(FileMode.OpenOrCreate, FileAccess.ReadWrite);
+        return new FileStream(path, options);
+    }
 
     internal void RetryRename(Action rename)
     {
@@ -315,11 +291,7 @@ public sealed class FileOfflineStateBackend : IOfflineStateBackend
 
     private static void WriteTemp(string path, byte[] data)
     {
-        var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None };
-        if (!OperatingSystem.IsWindows())
-        {
-            options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-        }
+        var options = PrivateFile(FileMode.CreateNew, FileAccess.Write);
 
         using var stream = new FileStream(path, options);
         stream.Write(data);
@@ -398,11 +370,6 @@ public sealed class FileOfflineStateBackend : IOfflineStateBackend
 
         private static bool IsRegularByTar(string path)
         {
-            if (OperatingSystem.IsWindows())
-            {
-                return true;
-            }
-
             try
             {
                 using var archive = new MemoryStream();
@@ -413,17 +380,13 @@ public sealed class FileOfflineStateBackend : IOfflineStateBackend
 
                 archive.Position = 0;
                 using var reader = new TarReader(archive);
-                return reader.GetNextEntry()?.EntryType is TarEntryType.RegularFile or TarEntryType.V7RegularFile;
+                return reader.GetNextEntry()?.EntryType == TarEntryType.RegularFile;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 // The writer only opens an entry that is a regular file; a pipe, socket or device is typed without being opened.
                 // So a failure to open (a lock held by another handle, a permission) means there is a file there.
                 return true;
-            }
-            catch (Exception ex) when (ex is InvalidDataException or NotSupportedException or ArgumentException)
-            {
-                return false;
             }
         }
     }

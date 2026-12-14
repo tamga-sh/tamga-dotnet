@@ -198,34 +198,27 @@ public sealed partial class OfflineActivator
 
         lock (_gate)
         {
-            using var storeLock = _backend.AcquireLock();
-            OfflineStateRecord state;
-            try
-            {
-                (state, _) = Load();
-            }
-            catch (StateTamperedException) when (kind == OfflineRequestKind.Activate)
-            {
-                state = new OfflineStateRecord();
-                _memoHighWater = 0;
-            }
-
-            if (kind == OfflineRequestKind.Activate && state.Installed is not null)
-            {
-                throw new OfflineAlreadyInstalledException();
-            }
-
+            // Everything that ends without a write (a refusal, the request that already waits) is decided on a lock-free read, so
+            // it never takes the lock and never creates the state directory or the lock file.
             var now = SystemNow();
-            if (state.LivePending(now) is { } pending && pending.Kind == kind)
+            var (state, _) = LoadForRequest(kind);
+            if (DecideRequest(state, kind, now) is { } waiting)
             {
-                return Show(kind, pending.Text);
+                return waiting;
+            }
+
+            using var storeLock = _backend.AcquireLock();
+            (state, _) = LoadForRequest(kind);
+            if (DecideRequest(state, kind, now) is { } raced)
+            {
+                return raced;
             }
 
             var licenseId = _licenseId;
             string? machineId = null;
             if (kind == OfflineRequestKind.Renew)
             {
-                var installed = state.Installed ?? throw new StateMissingException("A renewal needs an installed bundle.");
+                var installed = state.Installed!;
                 (licenseId, machineId) = (installed.LicenseId, installed.MachineId);
             }
 
@@ -234,6 +227,42 @@ public sealed partial class OfflineActivator
             Save(state with { Pending = new PendingOfflineRequest(kind, fields.Nonce, built.Digest, built.Text, now) }, resetMark: false);
             return Show(kind, built.Text);
         }
+    }
+
+    // An activation request starts again from an empty record when the stored one is damaged (the recovery); anything else
+    // reports the damage.
+    private (OfflineStateRecord State, bool Found) LoadForRequest(OfflineRequestKind kind)
+    {
+        try
+        {
+            return Load();
+        }
+        catch (StateTamperedException) when (kind == OfflineRequestKind.Activate)
+        {
+            _memoHighWater = 0;
+            return (new OfflineStateRecord(), false);
+        }
+    }
+
+    // The request that already waits, or null when a new one has to be written; throws when none can be made.
+    private OfflineRequest? DecideRequest(OfflineStateRecord state, OfflineRequestKind kind, long now)
+    {
+        if (kind == OfflineRequestKind.Activate && state.Installed is not null)
+        {
+            throw new OfflineAlreadyInstalledException();
+        }
+
+        if (state.LivePending(now) is { } pending && pending.Kind == kind)
+        {
+            return Show(kind, pending.Text);
+        }
+
+        if (kind == OfflineRequestKind.Renew && state.Installed is null)
+        {
+            throw new StateMissingException("A renewal needs an installed bundle.");
+        }
+
+        return null;
     }
 
     /// <summary>
@@ -254,16 +283,23 @@ public sealed partial class OfflineActivator
     {
         lock (_gate)
         {
-            using var storeLock = _backend.AcquireLock();
             var (state, _) = Load();
+            if (state.Installed is null)
+            {
+                // Showing a receipt again writes nothing the caller depends on, so a lock that cannot be taken does not stop it.
+                return ReshowLastReceipt(state);
+            }
+
+            if (state.Receipts.Count >= OfflineStateRecord.MaxReceipts)
+            {
+                throw new OfflineReceiptLimitException();
+            }
+
+            using var storeLock = _backend.AcquireLock();
+            (state, _) = Load();
             if (state.Installed is not { } installed)
             {
-                if (state.Receipts.Count == 0)
-                {
-                    throw new StateMissingException("There is no installed bundle to deactivate.");
-                }
-
-                return Show(OfflineRequestKind.Deactivate, FreshReceipts(state, ReceiptClock(state)).Receipts[^1].Text);
+                return ReshowLastReceipt(state);
             }
 
             if (state.Receipts.Count >= OfflineStateRecord.MaxReceipts)
@@ -282,6 +318,22 @@ public sealed partial class OfflineActivator
             Save(next, resetMark: false);
             return Show(OfflineRequestKind.Deactivate, built.Text);
         }
+    }
+
+    private OfflineRequest ReshowLastReceipt(OfflineStateRecord state)
+    {
+        if (state.Receipts.Count == 0)
+        {
+            throw new StateMissingException("There is no installed bundle to deactivate.");
+        }
+
+        var now = ReceiptClock(state);
+        if (state.Receipts.Any(r => IsStale(r, now)))
+        {
+            state = RemintUnderLock(now);
+        }
+
+        return Show(OfflineRequestKind.Deactivate, state.Receipts[^1].Text);
     }
 
     /// <summary>Every deactivation receipt still waiting to be delivered, oldest first, exactly as created. Empty when none is.</summary>
