@@ -107,7 +107,7 @@ public sealed class OfflineRequestVectorTests
         var buildSide = BuildSideNames.ToHashSet();
         var serverOnly = new HashSet<string>
         {
-            "expired", "not_yet_valid", "wrong_prefix", "no_prefix", "trailing_newline", "leading_space", "over_size",
+            "expired", "not_yet_valid", "not_yet_valid_renew", "not_yet_valid_deactivate", "wrong_prefix", "no_prefix", "trailing_newline", "leading_space", "over_size",
             "over_size_by_one_byte", "padded_base64", "standard_alphabet", "not_json", "not_an_object", "unknown_member",
             "duplicate_member", "missing_nonce", "missing_license_id", "iat_is_a_string", "iat_is_a_float", "version_2",
             // Unrepresentable in OfflineMachineInfo: Cores is an int, Memory a long, and a member is omitted, never null.
