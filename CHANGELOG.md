@@ -1,5 +1,17 @@
 # Changelog
 
+## [2.7.0](https://github.com/tamga-sh/tamga-dotnet/compare/v2.6.1...v2.7.0) (2026-12-15)
+
+
+### Features
+
+* add offline activation ([818f6b1](https://github.com/tamga-sh/tamga-dotnet/commit/818f6b19a66e7b479dc6af746757f13ed40accfa))
+
+
+### Bug Fixes
+
+* offline G-INT follow-ups (A39-A47) ([0629e68](https://github.com/tamga-sh/tamga-dotnet/commit/0629e68aa151647b52e978cf0ebb795a9d4fdc8d))
+
 ## [2.6.1](https://github.com/tamga-sh/tamga-dotnet/compare/v2.6.0...v2.6.1) (2026-12-11)
 
 
