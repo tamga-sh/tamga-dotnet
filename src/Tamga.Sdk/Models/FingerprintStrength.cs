@@ -33,6 +33,7 @@ public readonly struct FingerprintStrength : IEquatable<FingerprintStrength>
     private const string HardwareWire = "HARDWARE";
     private const string HardwareWeakWire = "HARDWARE_WEAK";
     private const string OsInstallWire = "OS_INSTALL";
+    private const string InstallationWire = "INSTALLATION";
     private const string CustomWire = "CUSTOM";
     private const string UnreportedWire = "UNREPORTED";
 
@@ -56,6 +57,9 @@ public readonly struct FingerprintStrength : IEquatable<FingerprintStrength>
     /// <summary>Wire value <c>OS_INSTALL</c>: an id the operating system generated at install time (<c>os-machine-id</c>); it survives neither a reinstall nor a cloned disk.</summary>
     public static FingerprintStrength OsInstall => new(OsInstallWire);
 
+    /// <summary>Wire value <c>INSTALLATION</c>: an <see cref="InstallationIdentity"/>; it identifies the installation's data, not the hardware.</summary>
+    public static FingerprintStrength Installation => new(InstallationWire);
+
     /// <summary>Wire value <c>CUSTOM</c>: a fingerprint the vendor chose. The server can say nothing about it.</summary>
     public static FingerprintStrength Custom => new(CustomWire);
 
@@ -67,14 +71,14 @@ public readonly struct FingerprintStrength : IEquatable<FingerprintStrength>
     public static FingerprintStrength Unreported => new(UnreportedWire);
 
     /// <summary>
-    /// The wire spelling (<c>"HARDWARE"</c>, <c>"HARDWARE_WEAK"</c>, <c>"OS_INSTALL"</c>,
+    /// The wire spelling (<c>"HARDWARE"</c>, <c>"HARDWARE_WEAK"</c>, <c>"OS_INSTALL"</c>, <c>"INSTALLATION"</c>,
     /// <c>"CUSTOM"</c>, <c>"UNREPORTED"</c>), or the unrecognised string itself. This is what
     /// <c>filter[fingerprint_strength]</c> takes.
     /// </summary>
     public string Value => _value ?? UnreportedWire;
 
-    /// <summary><see langword="true"/> when this is one of the five levels this SDK knows; <see langword="false"/> for a level a newer server added.</summary>
-    public bool IsKnown => Value is HardwareWire or HardwareWeakWire or OsInstallWire or CustomWire or UnreportedWire;
+    /// <summary><see langword="true"/> when this is one of the six levels this SDK knows; <see langword="false"/> for a level a newer server added.</summary>
+    public bool IsKnown => Value is HardwareWire or HardwareWeakWire or OsInstallWire or InstallationWire or CustomWire or UnreportedWire;
 
     /// <inheritdoc />
     public bool Equals(FingerprintStrength other) => string.Equals(Value, other.Value, StringComparison.Ordinal);

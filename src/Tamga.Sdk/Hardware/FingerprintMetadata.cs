@@ -44,6 +44,20 @@ internal static class FingerprintMetadata
     internal static JsonElement Detected(HardwareFingerprint fingerprint) =>
         Build(HardwareFingerprintWire.Scheme, fingerprint.SourceLabel, fingerprint.StrengthLabel);
 
+    /// <summary>The request to send for an installation identity; its fingerprint must be the identity's.</summary>
+    /// <exception cref="ArgumentException">The request's <c>Fingerprint</c> differs, or the caller's metadata already holds <see cref="Key"/>.</exception>
+    internal static CreateMachineRequest ForInstallation(CreateMachineRequest request, InstallationIdentity identity)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(identity);
+        if (!string.Equals(request.Fingerprint, identity.Fingerprint, StringComparison.Ordinal))
+        {
+            throw new ArgumentException("CreateMachineRequest.Fingerprint must be InstallationIdentity.Fingerprint.", nameof(request));
+        }
+
+        return request with { Metadata = Merge(request.Metadata, Build(InstallationIdentity.SchemeName, InstallationIdentity.SourceName, null)) };
+    }
+
     /// <summary><c>{"scheme":"custom"}</c>.</summary>
     internal static JsonElement Custom() => Build(HardwareFingerprintWire.CustomScheme, null, null);
 
