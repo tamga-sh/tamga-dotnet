@@ -69,6 +69,11 @@ public sealed partial class TamgaClient
     /// <c>POST /machines/{id}/actions/ping-heartbeat</c> with the heartbeat sequence: sends the stored value and this process's
     /// boot nonce, and stores the value the server returns before this call returns.
     /// </summary>
+    /// <remarks>
+    /// The identity store's lock is held for the whole call. <paramref name="cancellationToken"/> ends the wait for it and
+    /// the request; reading and writing the record itself (including the file backend's flush to disk) is short synchronous
+    /// I/O that is not cancelled.
+    /// </remarks>
     /// <param name="machineId">The machine to ping.</param>
     /// <param name="sequence">The sequence of the installation identity, <see cref="InstallationIdentity.HeartbeatSequence"/>.</param>
     /// <param name="cancellationToken">Cancellation.</param>
@@ -83,9 +88,10 @@ public sealed partial class TamgaClient
         await sequence.Gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            using var storeLock = await sequence.Identity.AcquireLockAsync(cancellationToken).ConfigureAwait(false);
             var body = new HeartbeatRequest
             {
-                Meta = new HeartbeatRequestMeta { Sequence = sequence.ValueFor(machineId), Boot = HeartbeatSequence.Boot },
+                Meta = new HeartbeatRequestMeta { Sequence = sequence.Identity.SequenceFor(machineId), Boot = HeartbeatSequence.Boot },
             };
             var doc = await _transport.SendJsonApiAsync<MachineAttributes>(
                 HttpMethod.Post,
@@ -104,7 +110,7 @@ public sealed partial class TamgaClient
 
             if (next is not null)
             {
-                sequence.Save(machineId, next);
+                sequence.Identity.SaveSequence(machineId, next);
             }
 
             return new HeartbeatPing

@@ -241,4 +241,118 @@ public class InstallationIdentityTests
     [InlineData("a\r\nX-Evil: 1")]
     public void AnUnsafeEnvironmentValue_IsRefused(string value) =>
         Assert.Throws<ArgumentException>(() => MakeClient(value));
+
+    [Fact]
+    public async Task EachMachine_KeepsItsOwnSequence()
+    {
+        var (client, handler) = MakeClient();
+        var storage = new MemoryOfflineStateBackend();
+        var identity = InstallationIdentity.LoadOrCreate(storage);
+        var (first, second) = (Guid.NewGuid(), Guid.NewGuid());
+        handler.Enqueue(HttpStatusCode.OK, MachineBody(first, "s1", "ENROLLED"));
+        handler.Enqueue(HttpStatusCode.OK, MachineBody(second, "t1", "ENROLLED"));
+        handler.Enqueue(HttpStatusCode.OK, MachineBody(first, "s2", "OK"));
+        handler.Enqueue(HttpStatusCode.OK, MachineBody(second, "t2", "OK"));
+
+        foreach (var machine in new[] { first, second, first, second })
+        {
+            await client.PingHeartbeatWithSequenceAsync(machine, identity.HeartbeatSequence);
+        }
+
+        Assert.Equal("s1", SentMeta(handler, 2).GetProperty("sequence").GetString());
+        Assert.Equal("t1", SentMeta(handler, 3).GetProperty("sequence").GetString());
+    }
+
+    [Fact]
+    public async Task ARecordWithOnePair_IsStillRead()
+    {
+        var (client, handler) = MakeClient();
+        var machine = Guid.NewGuid();
+        var storage = new MemoryOfflineStateBackend();
+        storage.Store(Encoding.UTF8.GetBytes(
+            $"{{\"v\":1,\"installation_id\":\"2f1e4c9a-7b3d-4e8f-9a41-5b6c7d8e9f00\",\"machine_id\":\"{machine}\",\"sequence\":\"old\"}}"));
+        handler.Enqueue(HttpStatusCode.OK, MachineBody(machine, "new", "OK"));
+
+        await client.PingHeartbeatWithSequenceAsync(machine, InstallationIdentity.LoadOrCreate(storage).HeartbeatSequence);
+
+        Assert.Equal("old", SentMeta(handler, 0).GetProperty("sequence").GetString());
+    }
+
+    [Fact]
+    public async Task AFailedSave_PresentsTheOldValueNext_AndRecoversOnDuplicate()
+    {
+        var (client, handler) = MakeClient();
+        var storage = new FlakyBackend();
+        var identity = InstallationIdentity.LoadOrCreate(storage);
+        var machine = Guid.NewGuid();
+        handler.Enqueue(HttpStatusCode.OK, MachineBody(machine, "s1", "ENROLLED"));
+        handler.Enqueue(HttpStatusCode.OK, MachineBody(machine, "s2", "OK"));
+        handler.Enqueue(HttpStatusCode.OK, MachineBody(machine, "s2", "DUPLICATE"));
+        handler.Enqueue(HttpStatusCode.OK, MachineBody(machine, "s3", "OK"));
+        await client.PingHeartbeatWithSequenceAsync(machine, identity.HeartbeatSequence);
+
+        storage.FailWrites = true;
+        var failure = await Assert.ThrowsAsync<InstallationIdentityException>(
+            () => client.PingHeartbeatWithSequenceAsync(machine, identity.HeartbeatSequence));
+        storage.FailWrites = false;
+        var recovered = await client.PingHeartbeatWithSequenceAsync(machine, identity.HeartbeatSequence);
+        await client.PingHeartbeatWithSequenceAsync(machine, identity.HeartbeatSequence);
+
+        Assert.IsType<IOException>(failure.InnerException);
+        Assert.Equal(HeartbeatSequenceStatus.Duplicate, recovered.SequenceStatus);
+        Assert.Equal("s1", SentMeta(handler, 2).GetProperty("sequence").GetString());
+        Assert.Equal("s2", SentMeta(handler, 3).GetProperty("sequence").GetString());
+    }
+
+    [Fact]
+    public async Task APing_WaitsForTheStoresLock_AndTheWaitCanBeCancelled()
+    {
+        var (client, handler) = MakeClient();
+        var storage = new MemoryOfflineStateBackend();
+        var identity = InstallationIdentity.LoadOrCreate(storage);
+        var machine = Guid.NewGuid();
+        handler.Enqueue(HttpStatusCode.OK, MachineBody(machine, "s1", "ENROLLED"));
+        var held = storage.AcquireLock();
+        using var cancel = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => client.PingHeartbeatWithSequenceAsync(machine, identity.HeartbeatSequence, cancel.Token));
+        Assert.Empty(handler.Requests);
+        held.Dispose();
+
+        // The abandoned attempt gave the lock back, so the next ping gets it.
+        var ping = await client.PingHeartbeatWithSequenceAsync(machine, identity.HeartbeatSequence)
+            .WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.Equal(HeartbeatSequenceStatus.Enrolled, ping.SequenceStatus);
+    }
+
+    [Fact]
+    public void AStoreThatFails_IsReportedAsAnIdentityError()
+    {
+        var failure = Assert.Throws<InstallationIdentityException>(
+            () => InstallationIdentity.LoadOrCreate(new FlakyBackend { FailWrites = true }));
+
+        Assert.IsType<IOException>(failure.InnerException);
+    }
+
+    private sealed class FlakyBackend : IOfflineStateBackend
+    {
+        private readonly MemoryOfflineStateBackend _inner = new();
+
+        public bool FailWrites { get; set; }
+
+        public IDisposable AcquireLock() => _inner.AcquireLock();
+
+        public byte[]? Load() => _inner.Load();
+
+        public void Store(byte[] data)
+        {
+            if (FailWrites)
+            {
+                throw new IOException("read only");
+            }
+
+            _inner.Store(data);
+        }
+    }
 }

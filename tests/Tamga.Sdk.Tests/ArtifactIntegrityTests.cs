@@ -137,4 +137,110 @@ public class ArtifactIntegrityTests
             directory.Delete(recursive: true);
         }
     }
+
+    [Fact]
+    public async Task ALongerStream_KeepsNoOldTail()
+    {
+        var (client, id) = Setup(Bytes.Length, Hex(SHA256.HashData(Bytes)));
+        using var destination = new MemoryStream();
+        destination.Write(new byte[Bytes.Length + 100]);
+        destination.Position = 0;
+
+        await client.DownloadArtifactAsync(id, destination);
+
+        Assert.Equal(Bytes, destination.ToArray());
+    }
+
+    [Fact]
+    public async Task AFailedRollback_DoesNotHideTheMismatch()
+    {
+        var (client, id) = Setup(Bytes.Length, new string('0', 64));
+        using var destination = new FixedLengthStream();
+
+        var failure = await Assert.ThrowsAsync<ArtifactIntegrityException>(() => client.DownloadArtifactAsync(id, destination));
+
+        Assert.IsType<NotSupportedException>(failure.Data["RollbackFailure"]);
+    }
+
+    [Fact]
+    public async Task ACancelledDownload_LeavesNoPartialFile()
+    {
+        using var cancel = new CancellationTokenSource();
+        var storage = new MockHttpMessageHandler();
+        storage.Enqueue(_ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new CancellingStream(cancel)) });
+        var (client, id) = ClientFor(storage);
+        var directory = Directory.CreateTempSubdirectory("tamga-dl-");
+        try
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => client.DownloadArtifactToFileAsync(
+                id, Path.Combine(directory.FullName, "app.bin"), cancellationToken: cancel.Token));
+
+            Assert.Empty(directory.GetFileSystemInfos());
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Storage_GetsNoCredentialAndNoEnvironment()
+    {
+        var storage = new MockHttpMessageHandler();
+        storage.Enqueue(HttpStatusCode.OK, Content, "application/octet-stream");
+        var (client, id) = ClientFor(storage, "staging");
+
+        await client.DownloadArtifactAsync(id, new MemoryStream());
+
+        Assert.Empty(Assert.Single(storage.Requests).Request.Headers);
+    }
+
+    private static (TamgaClient Client, Guid Id) ClientFor(MockHttpMessageHandler storage, string? environment = null)
+    {
+        var id = Guid.NewGuid();
+        var api = new MockHttpMessageHandler();
+        api.Enqueue(HttpStatusCode.OK, new JsonObject
+        {
+            ["data"] = new JsonObject
+            {
+                ["type"] = "artifacts",
+                ["id"] = id.ToString(),
+                ["attributes"] = new JsonObject { ["filename"] = "app.bin", ["status"] = "UPLOADED", ["redirectUrl"] = "https://storage.test/blob" },
+            },
+        }.ToJsonString());
+        var client = new TamgaClient(
+            new TamgaClientOptions
+            {
+                AccountId = "acct-1",
+                BaseUrl = "https://api.tamga.test",
+                Auth = new AuthTransport.License("LICENCE-KEY"),
+                Environment = environment,
+                ArtifactDownloadHttpClient = new HttpClient(storage),
+            },
+            new HttpClient(api));
+        return (client, id);
+    }
+
+    private sealed class FixedLengthStream : MemoryStream
+    {
+        public override void SetLength(long value) => throw new NotSupportedException();
+    }
+
+    // Gives a first chunk, then cancels: what an interrupted transfer looks like halfway.
+    private sealed class CancellingStream(CancellationTokenSource cancel) : MemoryStream(new byte[] { 1, 2, 3 })
+    {
+        private bool _served;
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (!_served)
+            {
+                _served = true;
+                return base.ReadAsync(buffer, cancellationToken);
+            }
+
+            cancel.Cancel();
+            return ValueTask.FromException<int>(new OperationCanceledException(cancel.Token));
+        }
+    }
 }

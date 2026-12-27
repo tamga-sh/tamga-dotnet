@@ -9,8 +9,9 @@ namespace Tamga.Sdk;
 /// </summary>
 /// <remarks>
 /// The latest value is stored with the <see cref="InstallationIdentity"/> before the ping returns. The boot
-/// nonce sent with it is random per process and is never stored. Pings through one instance run one at a
-/// time, so two of them never present the same value by accident.
+/// nonce sent with it is random per process and is never stored. A ping holds the store's lock from reading
+/// the value to storing the new one, so pings never present the same value by accident, in this process or in
+/// another one that shares the store.
 /// </remarks>
 public sealed class HeartbeatSequence
 {
@@ -21,16 +22,10 @@ public sealed class HeartbeatSequence
 
     internal HeartbeatSequence(InstallationIdentity identity) => _identity = identity;
 
+    internal InstallationIdentity Identity => _identity;
+
+    // Queues this object's pings without parking a thread on the store's lock for each of them.
     internal SemaphoreSlim Gate { get; } = new(1, 1);
-
-    /// <summary>The value to present for <paramref name="machineId"/>: <see langword="null"/> before its first ping.</summary>
-    internal string? ValueFor(Guid machineId)
-    {
-        var record = _identity.Read();
-        return record.MachineId == machineId ? record.Sequence : null;
-    }
-
-    internal void Save(Guid machineId, string sequence) => _identity.SaveSequence(machineId, sequence);
 }
 
 /// <summary>What the server made of the heartbeat sequence it was given.</summary>

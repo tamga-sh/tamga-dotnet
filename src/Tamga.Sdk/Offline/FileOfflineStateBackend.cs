@@ -91,7 +91,10 @@ public sealed class FileOfflineStateBackend : IOfflineStateBackend
     /// <param name="directory">The directory, typically on the application's persistent volume.</param>
     /// <exception cref="OfflineConfigurationException"><paramref name="directory"/> is empty.</exception>
     public static FileOfflineStateBackend ForInstallationIdentity(string directory) =>
-        new(directory) { _stateFileName = IdentityFileName, _lockFileName = IdentityLockFileName };
+        new(directory) { _stateFileName = IdentityFileName, _lockFileName = IdentityLockFileName, LockWait = IdentityLockWait };
+
+    // A heartbeat holds the identity lock across its request, retries included.
+    private static readonly TimeSpan IdentityLockWait = TimeSpan.FromMinutes(2);
 
     internal TimeSpan LockWait { get; init; } = DefaultLockTimeout;
 

@@ -338,11 +338,26 @@ public sealed partial class TamgaClient
         {
             await CopyVerifiedAsync(source, destination, artifactId, download.Artifact.Filesize, expected, cancellationToken).ConfigureAwait(false);
         }
-        catch when (destination.CanSeek)
+        catch (Exception failure) when (destination.CanSeek)
         {
-            destination.SetLength(start);
-            destination.Position = start;
+            try
+            {
+                destination.SetLength(start);
+                destination.Position = start;
+            }
+            catch (Exception rollback) when (rollback is IOException or NotSupportedException or ObjectDisposedException)
+            {
+                // The download's failure is what the caller must see; the rollback's travels with it.
+                failure.Data["RollbackFailure"] = rollback;
+            }
+
             throw;
+        }
+
+        // A stream that already held something longer would keep its old tail behind the verified bytes.
+        if (destination.CanSeek && destination.Length > destination.Position)
+        {
+            destination.SetLength(destination.Position);
         }
 
         return download with { ChecksumVerified = expected is not null };
@@ -366,13 +381,16 @@ public sealed partial class TamgaClient
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         var target = Path.GetFullPath(path);
-        var temp = $"{target}.{Guid.NewGuid():N}.partial";
+        // Short, so that a target name near the file system's limit still has a usable sibling.
+        var temp = Path.Combine(Path.GetDirectoryName(target) ?? ".", $".tamga-{Guid.NewGuid():N}.partial");
         try
         {
             ArtifactDownload download;
             await using (var file = new FileStream(temp, FileMode.CreateNew, FileAccess.Write))
             {
                 download = await DownloadArtifactAsync(artifactId, file, ttl, cancellationToken).ConfigureAwait(false);
+                // On disk before the rename, so a crash cannot leave the target name on an empty file.
+                file.Flush(flushToDisk: true);
             }
 
             File.Move(temp, target, overwrite: true);
@@ -380,7 +398,14 @@ public sealed partial class TamgaClient
         }
         finally
         {
-            File.Delete(temp);
+            try
+            {
+                File.Delete(temp);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Best effort: a leftover temp file must not replace the download's own failure.
+            }
         }
     }
 

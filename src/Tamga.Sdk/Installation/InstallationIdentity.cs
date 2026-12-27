@@ -19,6 +19,12 @@ namespace Tamga.Sdk;
 /// methods and ping with <see cref="HeartbeatSequence"/>.
 /// </para>
 /// <para>
+/// One record keeps a sequence per machine (the 16 most recently pinged). Create <b>one identity object per
+/// process</b>. Several processes may share an identity only through shared storage whose lock really excludes
+/// the others: each ping holds that lock from reading the sequence to storing the new one. Copies of the record
+/// are what the server detects.
+/// </para>
+/// <para>
 /// The storage is the offline activator's <see cref="IOfflineStateBackend"/> interface, but it must be a
 /// <b>separate store</b> from the activator's: each keeps one record of its own format. For a file, use
 /// <see cref="FileOfflineStateBackend.ForInstallationIdentity(string)"/>. The record is not secret
@@ -29,7 +35,8 @@ public sealed class InstallationIdentity
 {
     internal const string SchemeName = "tamga-install-v1";
     internal const string SourceName = "installation-id";
-    private const int MaxRecordBytes = 4096;
+    private const int MaxRecordBytes = 8192;
+    private const int MaxMachines = 16;
 
     private InstallationIdentity(IOfflineStateBackend storage, string installationId)
     {
@@ -60,15 +67,15 @@ public sealed class InstallationIdentity
     public static InstallationIdentity LoadOrCreate(IOfflineStateBackend storage)
     {
         ArgumentNullException.ThrowIfNull(storage);
-        using var storeLock = storage.AcquireLock();
+        using var storeLock = Guard(storage.AcquireLock);
 
-        if (storage.Load() is { } blob)
+        if (Guard(storage.Load) is { } blob)
         {
             return new InstallationIdentity(storage, Parse(blob).InstallationId);
         }
 
         var id = NewInstallationId();
-        storage.Store(Write(new Record(id, null, null)));
+        Guard(() => storage.Store(Write(new Record(id, []))));
         return new InstallationIdentity(storage, id);
     }
 
@@ -81,9 +88,51 @@ public sealed class InstallationIdentity
         return Convert.ToHexString(digest).ToLowerInvariant();
     }
 
-    internal Record Read()
+    /// <summary>Takes the store's lock off the calling thread, so the wait honours cancellation.</summary>
+    internal async Task<IDisposable> AcquireLockAsync(CancellationToken cancellationToken)
     {
-        var blob = Storage.Load()
+        cancellationToken.ThrowIfCancellationRequested();
+        var acquire = Task.Run(() => Guard(Storage.AcquireLock), CancellationToken.None);
+        try
+        {
+            return await acquire.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            // The wait is abandoned, not the attempt: whatever it takes later is given straight back.
+            _ = acquire.ContinueWith(
+                late =>
+                {
+                    if (late.IsCompletedSuccessfully)
+                    {
+                        late.Result.Dispose();
+                    }
+                    else
+                    {
+                        _ = late.Exception;
+                    }
+                },
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+            throw;
+        }
+    }
+
+    /// <summary>The stored sequence for a machine. The caller holds the store's lock.</summary>
+    internal string? SequenceFor(Guid machineId) =>
+        Read().Machines.FirstOrDefault(entry => entry.MachineId == machineId).Sequence;
+
+    /// <summary>Stores a machine's sequence. The caller holds the store's lock.</summary>
+    internal void SaveSequence(Guid machineId, string sequence)
+    {
+        var machines = Read().Machines.Where(entry => entry.MachineId != machineId).Append((machineId, sequence)).TakeLast(MaxMachines);
+        Guard(() => Storage.Store(Write(new Record(InstallationId, [.. machines]))));
+    }
+
+    private Record Read()
+    {
+        var blob = Guard(Storage.Load)
             ?? throw new InstallationIdentityException("The stored installation identity is gone.");
         var record = Parse(blob);
         if (!string.Equals(record.InstallationId, InstallationId, StringComparison.Ordinal))
@@ -94,12 +143,23 @@ public sealed class InstallationIdentity
         return record;
     }
 
-    internal void SaveSequence(Guid machineId, string sequence)
+    private static T Guard<T>(Func<T> storageCall)
     {
-        using var storeLock = Storage.AcquireLock();
-        var record = Read();
-        Storage.Store(Write(record with { MachineId = machineId, Sequence = sequence }));
+        try
+        {
+            return storageCall();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or StateTamperedException)
+        {
+            throw new InstallationIdentityException("The installation identity storage failed.", ex);
+        }
     }
+
+    private static void Guard(Action storageCall) => Guard(() =>
+    {
+        storageCall();
+        return true;
+    });
 
     private static string NewInstallationId()
     {
@@ -118,10 +178,15 @@ public sealed class InstallationIdentity
             writer.WriteStartObject();
             writer.WriteNumber("v", 1);
             writer.WriteString("installation_id", record.InstallationId);
-            if (record.Sequence is not null && record.MachineId is { } machineId)
+            if (record.Machines.Length > 0)
             {
-                writer.WriteString("machine_id", machineId);
-                writer.WriteString("sequence", record.Sequence);
+                writer.WriteStartObject("machines");
+                foreach (var (machineId, sequence) in record.Machines)
+                {
+                    writer.WriteString(machineId.ToString(), sequence);
+                }
+
+                writer.WriteEndObject();
             }
 
             writer.WriteEndObject();
@@ -150,9 +215,22 @@ public sealed class InstallationIdentity
                 throw new InstallationIdentityException(Damaged);
             }
 
-            Guid? machineId = root.TryGetProperty("machine_id", out var machine) ? machine.GetGuid() : null;
-            var sequence = root.TryGetProperty("sequence", out var value) ? value.GetString() : null;
-            return new Record(id, machineId, sequence);
+            var machines = new List<(Guid MachineId, string Sequence)>();
+            // The single-pair form written before the record kept one sequence per machine.
+            if (root.TryGetProperty("machine_id", out var machine) && root.TryGetProperty("sequence", out var single))
+            {
+                machines.Add((machine.GetGuid(), single.GetString() ?? throw new InstallationIdentityException(Damaged)));
+            }
+
+            if (root.TryGetProperty("machines", out var map))
+            {
+                foreach (var entry in map.EnumerateObject())
+                {
+                    machines.Add((Guid.Parse(entry.Name), entry.Value.GetString() ?? throw new InstallationIdentityException(Damaged)));
+                }
+            }
+
+            return new Record(id, [.. machines]);
         }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException or KeyNotFoundException or FormatException)
         {
@@ -160,7 +238,7 @@ public sealed class InstallationIdentity
         }
     }
 
-    internal sealed record Record(string InstallationId, Guid? MachineId, string? Sequence);
+    private sealed record Record(string InstallationId, (Guid MachineId, string Sequence)[] Machines);
 }
 
 /// <summary>The stored installation identity cannot be used.</summary>
