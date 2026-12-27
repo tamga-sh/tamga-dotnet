@@ -1,4 +1,5 @@
 using System.Net;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
 using Tamga.Sdk.Models;
@@ -76,6 +77,16 @@ public class ArtifactTests
 
     private static string SingleBody(Guid id, string? redirectUrl = null) =>
         new JsonObject { ["data"] = ArtifactResource(id, redirectUrl) }.ToJsonString();
+
+    /// <summary>A download answer whose <c>filesize</c> and <c>checksum</c> describe <paramref name="content"/>.</summary>
+    private static string DownloadBody(Guid id, string redirectUrl, string content)
+    {
+        var resource = ArtifactResource(id, redirectUrl);
+        var bytes = Encoding.UTF8.GetBytes(content);
+        resource["attributes"]!["filesize"] = bytes.LongLength;
+        resource["attributes"]!["checksum"] = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+        return new JsonObject { ["data"] = resource }.ToJsonString();
+    }
 
     private static string ListBody(params Guid[] ids)
     {
@@ -499,7 +510,7 @@ public class ArtifactTests
             auth: new AuthTransport.Cookie("SECRET-SESSION", "https://app.tamga.test"));
 
         var id = Guid.NewGuid();
-        handler.Enqueue(HttpStatusCode.OK, SingleBody(id, "https://storage.test/blob?sig=abc"));
+        handler.Enqueue(HttpStatusCode.OK, DownloadBody(id, "https://storage.test/blob?sig=abc", "BINARY-BYTES"));
 
         using var destination = new MemoryStream();
         var download = await client.DownloadArtifactAsync(id, destination);
@@ -529,7 +540,7 @@ public class ArtifactTests
 
         var (client, handler) = MakeClient(downloadHttpClient: new HttpClient(storage));
         var id = Guid.NewGuid();
-        handler.Enqueue(HttpStatusCode.OK, SingleBody(id, "https://storage.test/blob?sig=abc"));
+        handler.Enqueue(HttpStatusCode.OK, DownloadBody(id, "https://storage.test/blob?sig=abc", "X"));
 
         using var destination = new MemoryStream();
         await client.DownloadArtifactAsync(id, destination);
@@ -586,7 +597,7 @@ public class ArtifactTests
 
         var (client, handler) = MakeClient(downloadHttpClient: downloadClient);
         var id = Guid.NewGuid();
-        handler.Enqueue(HttpStatusCode.OK, SingleBody(id, "https://storage.test/blob"));
+        handler.Enqueue(HttpStatusCode.OK, DownloadBody(id, "https://storage.test/blob", "X"));
 
         using (var destination = new MemoryStream())
         {

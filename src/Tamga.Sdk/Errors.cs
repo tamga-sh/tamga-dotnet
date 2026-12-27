@@ -805,3 +805,40 @@ public static class TamgaErrorMapper
         _ => new TamgaApiException(error, errorBodyParseFailure),
     };
 }
+
+/// <summary>Why a downloaded artifact was refused.</summary>
+public enum ArtifactIntegrityFailure
+{
+    /// <summary>The byte count differs from the artifact's <c>filesize</c>.</summary>
+    SizeMismatch,
+
+    /// <summary>The digest differs from the artifact's <c>checksum</c>.</summary>
+    ChecksumMismatch,
+
+    /// <summary>The artifact publishes a <c>checksum</c> that is not a SHA-256, SHA-384 or SHA-512 digest in hex or base64.</summary>
+    UnsupportedChecksum,
+}
+
+/// <summary>
+/// A downloaded artifact does not match what the server published about it. The partial output has been removed
+/// where the SDK could remove it; do not use anything that was received.
+/// </summary>
+public sealed class ArtifactIntegrityException : Exception
+{
+    /// <summary>Creates the exception.</summary>
+    /// <param name="failure">What did not match.</param>
+    /// <param name="artifactId">The artifact.</param>
+    /// <param name="message">A description that names no URL.</param>
+    public ArtifactIntegrityException(ArtifactIntegrityFailure failure, Guid artifactId, string message)
+        : base(message)
+    {
+        Failure = failure;
+        ArtifactId = artifactId;
+    }
+
+    /// <summary>What did not match.</summary>
+    public ArtifactIntegrityFailure Failure { get; }
+
+    /// <summary>The artifact whose download was refused.</summary>
+    public Guid ArtifactId { get; }
+}
