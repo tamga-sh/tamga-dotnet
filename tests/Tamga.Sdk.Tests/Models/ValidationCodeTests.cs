@@ -31,6 +31,7 @@ public class ValidationCodeTests
         yield return new object[] { "COMPONENTS_SCOPE_MISMATCH", ValidationCode.ComponentsScopeMismatch };
         yield return new object[] { "CHECKSUM_SCOPE_MISMATCH", ValidationCode.ChecksumScopeMismatch };
         yield return new object[] { "VERSION_SCOPE_MISMATCH", ValidationCode.VersionScopeMismatch };
+        yield return new object[] { "CLONE_DETECTED", ValidationCode.CloneDetected };
     }
 
     [Theory]
@@ -60,8 +61,8 @@ public class ValidationCodeTests
     }
 
     [Fact]
-    public void AllTwentyThreeKnownValuesAreModeled()
+    public void AllTwentyFourKnownValuesAreModeled()
     {
-        Assert.Equal(23, AllKnownWireValues().Count());
+        Assert.Equal(24, AllKnownWireValues().Count());
     }
 }
