@@ -139,12 +139,40 @@ public class ArtifactIntegrityTests
     }
 
     [Fact]
-    public async Task ALongerStream_KeepsNoOldTail()
+    public async Task ADownloadIntoTheMiddle_KeepsWhatFollows()
     {
         var (client, id) = Setup(Bytes.Length, Hex(SHA256.HashData(Bytes)));
         using var destination = new MemoryStream();
-        destination.Write(new byte[Bytes.Length + 100]);
-        destination.Position = 0;
+        destination.Write(Enumerable.Repeat((byte)7, Bytes.Length + 10).ToArray());
+        destination.Position = 2;
+
+        await client.DownloadArtifactAsync(id, destination);
+
+        Assert.Equal(Bytes.Length + 10, destination.Length);
+        Assert.Equal(Bytes.Length + 2, destination.Position);
+        Assert.All(destination.ToArray()[(Bytes.Length + 2)..], value => Assert.Equal(7, value));
+    }
+
+    [Fact]
+    public async Task AFailedDownloadIntoTheMiddle_KeepsTheLengthAndWhatFollows()
+    {
+        var (client, id) = Setup(Bytes.Length, new string('0', 64));
+        using var destination = new MemoryStream();
+        destination.Write(Enumerable.Repeat((byte)7, Bytes.Length + 10).ToArray());
+        destination.Position = 2;
+
+        await Assert.ThrowsAsync<ArtifactIntegrityException>(() => client.DownloadArtifactAsync(id, destination));
+
+        Assert.Equal(Bytes.Length + 10, destination.Length);
+        Assert.Equal(2, destination.Position);
+        Assert.All(destination.ToArray()[(Bytes.Length + 2)..], value => Assert.Equal(7, value));
+    }
+
+    [Fact]
+    public async Task ADownloadAtTheEnd_Appends_AndNeedsNoSetLength()
+    {
+        var (client, id) = Setup(Bytes.Length, Hex(SHA256.HashData(Bytes)));
+        using var destination = new FixedLengthStream();
 
         await client.DownloadArtifactAsync(id, destination);
 

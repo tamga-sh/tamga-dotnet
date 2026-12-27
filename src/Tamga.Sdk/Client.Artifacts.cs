@@ -298,6 +298,11 @@ public sealed partial class TamgaClient
     /// An artifact with no checksum is accepted on its size alone, and <see cref="ArtifactDownload.ChecksumVerified"/>
     /// says so.
     /// </para>
+    /// <para>
+    /// The verified bytes are those from the position the stream had to the position it is left at. Its length is not
+    /// trimmed: a destination that already held more keeps what lies behind them. After a failure, whatever the download
+    /// appended is removed, but bytes it overwrote are not restored and must not be used.
+    /// </para>
     /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="destination"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException"><paramref name="destination"/> is not writable.</exception>
@@ -334,6 +339,7 @@ public sealed partial class TamgaClient
 
         await using var source = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
         var start = destination.CanSeek ? destination.Position : 0;
+        var originalLength = destination.CanSeek ? destination.Length : 0;
         try
         {
             await CopyVerifiedAsync(source, destination, artifactId, download.Artifact.Filesize, expected, cancellationToken).ConfigureAwait(false);
@@ -342,7 +348,12 @@ public sealed partial class TamgaClient
         {
             try
             {
-                destination.SetLength(start);
+                // Only what the download appended is cut off: what was already behind the position is the caller's.
+                if (destination.Length > originalLength)
+                {
+                    destination.SetLength(originalLength);
+                }
+
                 destination.Position = start;
             }
             catch (Exception rollback) when (rollback is IOException or NotSupportedException or ObjectDisposedException)
@@ -352,12 +363,6 @@ public sealed partial class TamgaClient
             }
 
             throw;
-        }
-
-        // A stream that already held something longer would keep its old tail behind the verified bytes.
-        if (destination.CanSeek && destination.Length > destination.Position)
-        {
-            destination.SetLength(destination.Position);
         }
 
         return download with { ChecksumVerified = expected is not null };

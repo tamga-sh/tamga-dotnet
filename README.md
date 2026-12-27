@@ -454,7 +454,8 @@ its own store, not the offline activator's. A damaged record throws
 `InstallationIdentityException` rather than being replaced by a new identity.
 
 **Sequence.** Each ping presents the value the server gave last time and stores the new one
-before returning. The first ping answers `ENROLLED`; anything but `OK` is raised on
+before returning. If the identity cannot be read or locked, a scheduler with a `Faulted` handler
+reports it there and then pings without a sequence, so the machine stays alive. The first ping answers `ENROLLED`; anything but `OK` is raised on
 `SequenceNotOk`. `DUPLICATE` is normal after a lost response or a failed save. A ping without a
 sequence (`PingHeartbeatAsync`, or a scheduler with no `Sequence`) behaves as before.
 
@@ -470,7 +471,8 @@ deleting a `CONFIRMED` machine is refused (`409 CLONE_STATUS_LOCKED`).
 share an identity **only through shared storage whose lock works across them**: each ping holds
 that lock while it reads the value, pings and stores the new one. A network file system with
 unreliable locks does not qualify, and neither does a custom backend whose `AcquireLock` only
-locks within one process. Copies of the record (a cloned volume, an image with a stored identity
+locks within one process. A custom backend's lock handle must be releasable from any thread (not a
+`Mutex` or `Monitor`). Copies of the record (a cloned volume, an image with a stored identity
 baked in, a restored snapshot) are what gets detected.
 
 **Replicas.** Replicas that should each take a seat need an identity each.

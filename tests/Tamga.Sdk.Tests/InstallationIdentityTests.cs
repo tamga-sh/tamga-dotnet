@@ -335,6 +335,32 @@ public class InstallationIdentityTests
         Assert.IsType<IOException>(failure.InnerException);
     }
 
+    [Fact]
+    public async Task TheScheduler_StillPings_WhenTheIdentityCannotBeRead()
+    {
+        var (client, handler) = MakeClient();
+        var storage = new MemoryOfflineStateBackend();
+        var identity = InstallationIdentity.LoadOrCreate(storage);
+        storage.Store(Encoding.UTF8.GetBytes("damaged"));
+        var machine = Guid.NewGuid();
+        handler.Enqueue(HttpStatusCode.OK, MachineBody(machine));
+        var events = new List<string>();
+        var pinged = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var scheduler = new HeartbeatScheduler(client, machine, TimeSpan.FromSeconds(1)) { Sequence = identity.HeartbeatSequence };
+        scheduler.Faulted += ex => events.Add(ex.GetType().Name);
+        scheduler.Pinged += _ =>
+        {
+            events.Add("pinged");
+            pinged.TrySetResult();
+        };
+
+        scheduler.Start();
+        await pinged.Task.WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.Equal([nameof(InstallationIdentityException), "pinged"], events.Take(2));
+        Assert.Null(handler.Requests[0].Body);
+    }
+
     private sealed class FlakyBackend : IOfflineStateBackend
     {
         private readonly MemoryOfflineStateBackend _inner = new();

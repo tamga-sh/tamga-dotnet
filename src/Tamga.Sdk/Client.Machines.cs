@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Tamga.Sdk.Models;
 
@@ -1079,6 +1080,7 @@ public sealed class HeartbeatScheduler : IAsyncDisposable
             {
                 Machine machine;
                 HeartbeatPing? ping = null;
+                var answered = new StrongBox<bool>();
                 try
                 {
                     if (Sequence is null)
@@ -1087,8 +1089,22 @@ public sealed class HeartbeatScheduler : IAsyncDisposable
                     }
                     else
                     {
-                        ping = await _client.PingHeartbeatWithSequenceAsync(_machineId, Sequence, cancellationToken).ConfigureAwait(false);
+                        ping = await _client.PingHeartbeatWithSequenceAsync(_machineId, Sequence, answered, cancellationToken).ConfigureAwait(false);
                         machine = ping.Machine;
+                    }
+                }
+                // Nothing was sent because the identity could not be used: report it, then keep the machine alive.
+                catch (InstallationIdentityException ex) when (!answered.Value && Faulted is not null)
+                {
+                    InvokeFaulted(ex);
+                    try
+                    {
+                        machine = await _client.PingHeartbeatAsync(_machineId, cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (Exception plain) when (plain is not OperationCanceledException)
+                    {
+                        InvokeFaulted(plain);
+                        continue;
                     }
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)

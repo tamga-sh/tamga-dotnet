@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Tamga.Sdk.Models;
@@ -79,10 +80,18 @@ public sealed partial class TamgaClient
     /// <param name="cancellationToken">Cancellation.</param>
     /// <exception cref="TamgaNotFoundException"><c>404 NOT_FOUND</c> — the machine row no longer exists; re-activate.</exception>
     /// <exception cref="InstallationIdentityException">The stored identity is damaged, gone or replaced.</exception>
-    public async Task<HeartbeatPing> PingHeartbeatWithSequenceAsync(
+    public Task<HeartbeatPing> PingHeartbeatWithSequenceAsync(
         Guid machineId,
         HeartbeatSequence sequence,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        PingHeartbeatWithSequenceAsync(machineId, sequence, answered: null, cancellationToken);
+
+    /// <summary>As the public method; <paramref name="answered"/> becomes true once the server has answered the ping.</summary>
+    internal async Task<HeartbeatPing> PingHeartbeatWithSequenceAsync(
+        Guid machineId,
+        HeartbeatSequence sequence,
+        StrongBox<bool>? answered,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(sequence);
         await sequence.Gate.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -98,6 +107,11 @@ public sealed partial class TamgaClient
                 $"/machines/{machineId}/actions/ping-heartbeat",
                 jsonBody: body,
                 cancellationToken: cancellationToken).ConfigureAwait(false);
+            if (answered is not null)
+            {
+                answered.Value = true;
+            }
+
             var machine = Machine.FromResource(doc.Data ?? throw MissingDataError());
 
             string? next = null;

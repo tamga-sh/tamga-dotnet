@@ -32,7 +32,9 @@ public interface IOfflineStateBackend
     /// </summary>
     /// <remarks>
     /// Not re-entrant: a caller that already holds the lock must not take it again (the file backend would wait out its bound, the
-    /// memory backend would wait forever). May block: the file backend waits up to 10 seconds for another holder. Read-only calls of the activator do not take it.
+    /// memory backend would wait forever). The handle must be releasable from <b>any</b> thread: a heartbeat with a sequence
+    /// holds it across its request and may dispose it on another thread than took it, so a <c>Mutex</c> or <c>Monitor</c>
+    /// cannot back it (use a semaphore, or a lock on a file or a row). May block: the file backend waits up to 10 seconds for another holder. Read-only calls of the activator do not take it.
     /// </remarks>
     /// <exception cref="IOException">The lock could not be taken (it stayed taken past the backend's bound, or the store cannot lock).</exception>
     /// <exception cref="UnauthorizedAccessException">The store is not writable by this account.</exception>
