@@ -455,14 +455,25 @@ its own store, not the offline activator's. A damaged record throws
 
 **Sequence.** Each ping presents the value the server gave last time and stores the new one
 before returning. The first ping answers `ENROLLED`; anything but `OK` is raised on
-`SequenceNotOk`. `DUPLICATE` is normal after a lost response. `REGRESSED` or `UNKNOWN` means the
-stored data is older than the server's (a restored snapshot or a copy), and two running copies
-of one identity are reported as a clone; what the server then does is the policy's
-`clone_response`. A ping without a sequence (`PingHeartbeatAsync`, or a scheduler with no
-`Sequence`) behaves as before.
+`SequenceNotOk`. `DUPLICATE` is normal after a lost response or a failed save. A ping without a
+sequence (`PingHeartbeatAsync`, or a scheduler with no `Sequence`) behaves as before.
 
-**Replicas.** Each replica needs its own identity and takes its own seat. Do not share one
-volume or bake a stored identity into an image.
+**Clone detection.** A restart alone is not a clone signal. What the server counts is a
+*conflict*: a `DUPLICATE` or `REGRESSED` value presented by a process other than the one that
+advanced it, which is what a second copy of the record does. The first conflict marks the
+machine `SUSPECTED`, sustained conflicts make it `CONFIRMED`; `SUSPECTED` clears by itself after
+the policy's grace period. A validation reports `CLONE_DETECTED` only when it is scoped to the
+machine's fingerprint and the policy's `clone_response` is `RESTRICT`. With a licence key,
+deleting a `CONFIRMED` machine is refused (`409 CLONE_STATUS_LOCKED`).
+
+**Sharing one identity.** Create one `InstallationIdentity` per process. Several processes may
+share an identity **only through shared storage whose lock works across them**: each ping holds
+that lock while it reads the value, pings and stores the new one. A network file system with
+unreliable locks does not qualify, and neither does a custom backend whose `AcquireLock` only
+locks within one process. Copies of the record (a cloned volume, an image with a stored identity
+baked in, a restored snapshot) are what gets detected.
+
+**Replicas.** Replicas that should each take a seat need an identity each.
 
 **Stateless lease.** For short-lived replicas keep the identity in memory
 (`new MemoryOfflineStateBackend()`), activate at start, heartbeat, and call
@@ -1115,7 +1126,7 @@ around:
   (`401 LICENSE_SUSPENDED`) and expired licenses under a `REVOKE_ACCESS` policy
   (`401 LICENSE_EXPIRED`) are refused at the same front door, before any
   per-endpoint check runs.
-- **18 of the 23 `ValidationCode` values are reachable.** `NotFound` is
+- **19 of the 24 `ValidationCode` values are reachable.** `NotFound` is
   modeled but never emitted (the server returns HTTP 404 directly instead),
   and `Banned`, `ComponentsScopeMismatch`, `ChecksumScopeMismatch` and
   `VersionScopeMismatch` exist for forward-compatibility only. `TooManyUsers`
