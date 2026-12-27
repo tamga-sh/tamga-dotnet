@@ -361,15 +361,152 @@ public class InstallationIdentityTests
         Assert.Null(handler.Requests[0].Body);
     }
 
+    [Theory]
+    [InlineData("\"machine_id\":\"2f1e4c9a-7b3d-4e8f-9a41-5b6c7d8e9f00\",\"sequence\":null")]
+    [InlineData("\"machines\":{\"2f1e4c9a-7b3d-4e8f-9a41-5b6c7d8e9f00\":null}")]
+    public void ARecordWithANullSequence_IsRefused(string machines)
+    {
+        var storage = new MemoryOfflineStateBackend();
+        storage.Store(Encoding.UTF8.GetBytes($"{{\"v\":1,\"installation_id\":\"2f1e4c9a-7b3d-4e8f-9a41-5b6c7d8e9f00\",{machines}}}"));
+
+        Assert.Throws<InstallationIdentityException>(() => InstallationIdentity.LoadOrCreate(storage));
+    }
+
+    [Fact]
+    public void AnOversizedRecord_IsRefused()
+    {
+        var storage = new MemoryOfflineStateBackend();
+        storage.Store(Encoding.UTF8.GetBytes(new string(' ', 9000)));
+
+        Assert.Throws<InstallationIdentityException>(() => InstallationIdentity.LoadOrCreate(storage));
+    }
+
+    [Fact]
+    public async Task APing_RefusesAReplacedOrVanishedRecord()
+    {
+        var (client, handler) = MakeClient();
+        var storage = new FlakyBackend();
+        var identity = InstallationIdentity.LoadOrCreate(storage);
+
+        storage.Store(Encoding.UTF8.GetBytes("{\"v\":1,\"installation_id\":\"2f1e4c9a-7b3d-4e8f-9a41-5b6c7d8e9f00\"}"));
+        var replaced = await Assert.ThrowsAsync<InstallationIdentityException>(
+            () => client.PingHeartbeatWithSequenceAsync(Guid.NewGuid(), identity.HeartbeatSequence));
+        storage.Vanished = true;
+        var vanished = await Assert.ThrowsAsync<InstallationIdentityException>(
+            () => client.PingHeartbeatWithSequenceAsync(Guid.NewGuid(), identity.HeartbeatSequence));
+
+        Assert.Contains("replaced", replaced.Message, StringComparison.Ordinal);
+        Assert.Contains("gone", vanished.Message, StringComparison.Ordinal);
+        Assert.Empty(handler.Requests);
+    }
+
+    [Fact]
+    public async Task ALockThatFailsAfterTheWaitWasCancelled_DoesNotReachTheNextPing()
+    {
+        var (client, handler) = MakeClient();
+        var storage = new FlakyBackend();
+        var identity = InstallationIdentity.LoadOrCreate(storage);
+        var machine = Guid.NewGuid();
+        handler.Enqueue(HttpStatusCode.OK, MachineBody(machine, "s1", "ENROLLED"));
+        using var release = new ManualResetEventSlim();
+        storage.FailNextLockAfter = release;
+        using var cancel = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => client.PingHeartbeatWithSequenceAsync(machine, identity.HeartbeatSequence, cancel.Token));
+        release.Set();
+
+        var ping = await client.PingHeartbeatWithSequenceAsync(machine, identity.HeartbeatSequence);
+        Assert.Equal(HeartbeatSequenceStatus.Enrolled, ping.SequenceStatus);
+    }
+
+    [Fact]
+    public async Task APingAnsweredWithoutAMachine_IsAnError()
+    {
+        var (client, handler) = MakeClient();
+        var identity = InstallationIdentity.LoadOrCreate(new MemoryOfflineStateBackend());
+        handler.Enqueue(HttpStatusCode.OK, "{\"data\":null}");
+
+        await Assert.ThrowsAnyAsync<TamgaApiException>(
+            () => client.PingHeartbeatWithSequenceAsync(Guid.NewGuid(), identity.HeartbeatSequence));
+    }
+
+    [Theory]
+    [InlineData("{\"sequence\":null,\"sequence_status\":null}")]
+    [InlineData("{}")]
+    [InlineData("null")]
+    public async Task APingWithoutUsableMeta_StoresNothing(string meta)
+    {
+        var (client, handler) = MakeClient();
+        var storage = new MemoryOfflineStateBackend();
+        var identity = InstallationIdentity.LoadOrCreate(storage);
+        var before = storage.Load();
+        var machine = Guid.NewGuid();
+        handler.Enqueue(HttpStatusCode.OK, MachineBody(machine)[..^1] + $",\"meta\":{meta}}}");
+
+        var ping = await client.PingHeartbeatWithSequenceAsync(machine, identity.HeartbeatSequence);
+
+        Assert.Null(ping.SequenceStatus);
+        Assert.Equal(before, storage.Load());
+    }
+
+    [Fact]
+    public async Task TheScheduler_ReportsBothFailures_WhenThePlainPingFailsToo()
+    {
+        var (client, handler) = MakeClient();
+        var storage = new MemoryOfflineStateBackend();
+        var identity = InstallationIdentity.LoadOrCreate(storage);
+        storage.Store(Encoding.UTF8.GetBytes("damaged"));
+        handler.Enqueue(HttpStatusCode.NotFound, "{\"errors\":[{\"status\":\"404\",\"code\":\"NOT_FOUND\"}]}");
+        var failures = new List<Exception>();
+        var both = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var scheduler = new HeartbeatScheduler(client, Guid.NewGuid(), TimeSpan.FromSeconds(1)) { Sequence = identity.HeartbeatSequence };
+        scheduler.Faulted += ex =>
+        {
+            failures.Add(ex);
+            if (failures.Count == 2)
+            {
+                both.TrySetResult();
+            }
+        };
+
+        scheduler.Start();
+        await both.Task.WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.IsType<InstallationIdentityException>(failures[0]);
+        Assert.IsAssignableFrom<TamgaApiException>(failures[1]);
+    }
+
+    [Fact]
+    public void TheInstallationStrength_IsKnown()
+    {
+        Assert.Equal("INSTALLATION", FingerprintStrength.Installation.Value);
+        Assert.True(FingerprintStrength.Installation.IsKnown);
+    }
+
     private sealed class FlakyBackend : IOfflineStateBackend
     {
         private readonly MemoryOfflineStateBackend _inner = new();
 
         public bool FailWrites { get; set; }
 
-        public IDisposable AcquireLock() => _inner.AcquireLock();
+        public bool Vanished { get; set; }
 
-        public byte[]? Load() => _inner.Load();
+        public ManualResetEventSlim? FailNextLockAfter { get; set; }
+
+        public IDisposable AcquireLock()
+        {
+            if (FailNextLockAfter is not { } release)
+            {
+                return _inner.AcquireLock();
+            }
+
+            FailNextLockAfter = null;
+            release.Wait();
+            throw new IOException("lock timeout");
+        }
+
+        public byte[]? Load() => Vanished ? null : _inner.Load();
 
         public void Store(byte[] data)
         {

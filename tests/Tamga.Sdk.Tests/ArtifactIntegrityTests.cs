@@ -249,6 +249,46 @@ public class ArtifactIntegrityTests
         return (client, id);
     }
 
+    [Fact]
+    public async Task ANonSeekableDestination_ReceivesTheBytes()
+    {
+        var (client, id) = Setup(Bytes.Length, Hex(SHA256.HashData(Bytes)));
+        using var sink = new MemoryStream();
+        using var destination = new ForwardOnlyStream(sink);
+
+        var download = await client.DownloadArtifactAsync(id, destination);
+
+        Assert.True(download.ChecksumVerified);
+        Assert.Equal(Bytes, sink.ToArray());
+    }
+
+    private sealed class ForwardOnlyStream(MemoryStream sink) : Stream
+    {
+        public override bool CanRead => false;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => true;
+
+        public override long Length => throw new NotSupportedException();
+
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override void Flush() => sink.Flush();
+
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => sink.Write(buffer, offset, count);
+    }
+
     private sealed class FixedLengthStream : MemoryStream
     {
         public override void SetLength(long value) => throw new NotSupportedException();
