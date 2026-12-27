@@ -403,6 +403,74 @@ license — one only inherited via the policy (no `license_entitlements` row)
 answers `404` on all three, because there is no counter to increment until
 it is attached directly.
 
+## Downloading release artifacts
+
+```csharp
+ArtifactDownload download = await client.DownloadArtifactToFileAsync(artifactId, "installer.exe");
+```
+
+The bytes are streamed (never buffered whole) and checked against the artifact's `filesize` and
+`checksum` (SHA-256, SHA-384 or SHA-512). A difference throws `ArtifactIntegrityException`; the
+partial file is deleted and an existing file at the path is left as it was.
+`DownloadArtifactAsync(artifactId, stream)` does the same into your own stream, truncating a
+seekable one on failure; bytes already written to a non-seekable stream must be discarded by you.
+An artifact that publishes no checksum is accepted on size alone, and
+`download.ChecksumVerified` is `false`. The check proves the file matches what the API
+published; it is not a publisher signature.
+
+## Environments (EE)
+
+```csharp
+var options = new TamgaClientOptions { AccountId = "…", BaseUrl = "…", Environment = "sandbox" };
+```
+
+Every API request then carries `Tamga-Environment`. Environments are an EE feature: a CE server
+answers `402 EE_REQUIRED` to a request that names one, so leave it unset there.
+
+## Licensing in containers
+
+A container has no stable hardware, so give it an identity that lives with its data:
+
+```csharp
+var identity = InstallationIdentity.LoadOrCreate(
+    FileOfflineStateBackend.ForInstallationIdentity("/var/lib/myapp"));   // a persistent volume
+
+var activation = await client.ActivateInstallationIdempotentAsync(identity, new CreateMachineRequest
+{
+    Fingerprint = identity.Fingerprint,
+    LicenseId = licenseId,
+});
+
+await using var heartbeat = new HeartbeatScheduler(client, activation.Machine.Id, interval)
+{
+    Sequence = identity.HeartbeatSequence,
+};
+heartbeat.SequenceNotOk += ping => logger.LogWarning("heartbeat sequence: {Status}", ping.SequenceStatus);
+heartbeat.Start();
+```
+
+**Storage.** Any `IOfflineStateBackend` works (a secret store, a database row); give the identity
+its own store, not the offline activator's. A damaged record throws
+`InstallationIdentityException` rather than being replaced by a new identity.
+
+**Sequence.** Each ping presents the value the server gave last time and stores the new one
+before returning. The first ping answers `ENROLLED`; anything but `OK` is raised on
+`SequenceNotOk`. `DUPLICATE` is normal after a lost response. `REGRESSED` or `UNKNOWN` means the
+stored data is older than the server's (a restored snapshot or a copy), and two running copies
+of one identity are reported as a clone; what the server then does is the policy's
+`clone_response`. A ping without a sequence (`PingHeartbeatAsync`, or a scheduler with no
+`Sequence`) behaves as before.
+
+**Replicas.** Each replica needs its own identity and takes its own seat. Do not share one
+volume or bake a stored identity into an image.
+
+**Stateless lease.** For short-lived replicas keep the identity in memory
+(`new MemoryOfflineStateBackend()`), activate at start, heartbeat, and call
+`DeleteMachineAsync` on shutdown. A replica that is killed never deactivates, so the policy
+must require heartbeats and cull dead machines to free the seat. With a licence key, deleting a
+machine that has been used counts against `max_transfers_per_year`, so such a policy should not
+cap transfers.
+
 ## Auth transports
 
 `TamgaClientOptions.Auth` accepts any one of the eight transports below
@@ -977,6 +1045,17 @@ Notes:
 
 Vulnerability reporting and the full threat model live in
 [SECURITY.md](SECURITY.md).
+
+## Live server tests
+
+`LiveServerTests` needs a running Tamga server and runs only when `TAMGA_TEST_URL`,
+`TAMGA_TEST_ACCOUNT` and `TAMGA_TEST_LICENSE_KEY` are all set (the licence's policy must allow
+licence-key authentication); otherwise it is reported as skipped:
+
+```bash
+TAMGA_TEST_URL=https://api.example.test TAMGA_TEST_ACCOUNT=acme TAMGA_TEST_LICENSE_KEY=… \
+  dotnet test Tamga.sln --filter LiveServerTests
+```
 
 ## Upgrading to the ML-DSA-87 contract
 
