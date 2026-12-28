@@ -67,20 +67,52 @@ public class ArtifactIntegrityTests
         Assert.Equal(Bytes, destination.ToArray());
     }
 
-    [Fact]
-    public async Task WithoutAChecksum_TheSizeIsStillChecked_AndTheResultSaysSo()
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    public async Task WithoutAChecksum_TheDownloadIsRefused_BeforeAnythingIsFetched(string? checksum)
     {
-        var (client, id) = Setup(Bytes.Length, checksum: null);
+        var (client, id) = Setup(Bytes.Length, checksum);
         using var destination = new MemoryStream();
 
-        var download = await client.DownloadArtifactAsync(id, destination);
+        var failure = await Assert.ThrowsAsync<ArtifactIntegrityException>(() => client.DownloadArtifactAsync(id, destination));
 
-        Assert.False(download.ChecksumVerified);
+        Assert.Equal(ArtifactIntegrityFailure.MissingChecksum, failure.Failure);
+        Assert.Equal(0, destination.Length);
     }
 
     [Theory]
-    [InlineData(5L, null, ArtifactIntegrityFailure.SizeMismatch)]
-    [InlineData(500L, null, ArtifactIntegrityFailure.SizeMismatch)]
+    [InlineData(HttpStatusCode.Found)]
+    [InlineData(HttpStatusCode.TemporaryRedirect)]
+    public async Task ARedirectFromStorage_IsAnError(HttpStatusCode status)
+    {
+        var storage = new MockHttpMessageHandler();
+        storage.Enqueue(_ => new HttpResponseMessage(status) { Headers = { Location = new Uri("https://elsewhere.test/blob") } });
+        var (client, id) = ClientFor(storage);
+
+        await Assert.ThrowsAsync<HttpRequestException>(() => client.DownloadArtifactAsync(id, new MemoryStream()));
+    }
+
+    [Fact]
+    public async Task ARedirectTheCallersClientFollowed_IsAnError()
+    {
+        var storage = new MockHttpMessageHandler();
+        storage.Enqueue(request =>
+        {
+            // What HttpClientHandler leaves behind after following one.
+            request.RequestUri = new Uri("https://elsewhere.test/blob");
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(Content) };
+        });
+        var (client, id) = ClientFor(storage);
+        using var destination = new MemoryStream();
+
+        await Assert.ThrowsAsync<HttpRequestException>(() => client.DownloadArtifactAsync(id, destination));
+        Assert.Equal(0, destination.Length);
+    }
+
+    [Theory]
+    [InlineData(5L, "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", ArtifactIntegrityFailure.SizeMismatch)]
+    [InlineData(500L, "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", ArtifactIntegrityFailure.SizeMismatch)]
     [InlineData(19L, "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", ArtifactIntegrityFailure.ChecksumMismatch)]
     [InlineData(19L, "not-a-digest", ArtifactIntegrityFailure.UnsupportedChecksum)]
     [InlineData(19L, "d41d8cd98f00b204e9800998ecf8427e", ArtifactIntegrityFailure.UnsupportedChecksum)]
@@ -233,7 +265,13 @@ public class ArtifactIntegrityTests
             {
                 ["type"] = "artifacts",
                 ["id"] = id.ToString(),
-                ["attributes"] = new JsonObject { ["filename"] = "app.bin", ["status"] = "UPLOADED", ["redirectUrl"] = "https://storage.test/blob" },
+                ["attributes"] = new JsonObject
+                {
+                    ["filename"] = "app.bin",
+                    ["status"] = "UPLOADED",
+                    ["checksum"] = Hex(SHA256.HashData(Bytes)),
+                    ["redirectUrl"] = "https://storage.test/blob",
+                },
             },
         }.ToJsonString());
         var client = new TamgaClient(

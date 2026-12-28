@@ -196,12 +196,16 @@ public sealed partial class TamgaClient
     /// binary by asking for the payload instead of the release.
     /// </para>
     /// <para>
+    /// For a license key the server caps the URL at <b>300 seconds</b>, whatever <paramref name="ttl"/> asks for.
+    /// </para>
+    /// <para>
     /// ⚠ The returned URL is itself a bearer credential for those bytes until it expires. Do not
     /// log it or persist it.
     /// </para>
     /// </remarks>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="ttl"/> is outside <see cref="MinDownloadTtlSeconds"/>..<see cref="MaxDownloadTtlSeconds"/>, or is not a whole number of seconds.</exception>
     /// <exception cref="TamgaNotFoundException"><c>404 NOT_FOUND</c> — no such artifact, or its release is gone.</exception>
+    /// <exception cref="ArtifactNotReadyException"><c>409 ARTIFACT_NOT_READY</c> — no finished upload (vendor credentials; others get <c>404</c>).</exception>
     /// <exception cref="TamgaForbiddenException"><c>403 FORBIDDEN</c> — no <c>artifact.download</c>, OR the owning release's access gate refused. See the remarks.</exception>
     /// <exception cref="TamgaApiException">
     /// <c>422 STORAGE_UNAVAILABLE</c> when the server has no object-storage backend configured.
@@ -295,8 +299,8 @@ public sealed partial class TamgaClient
     /// the size and <see cref="Artifact.Checksum"/> must match before this method returns. On any failure a
     /// seekable <paramref name="destination"/> is truncated back to where it started; a non-seekable one has
     /// already received the bytes, so discard them (use <see cref="DownloadArtifactToFileAsync"/> for a file).
-    /// An artifact with no checksum is accepted on its size alone, and <see cref="ArtifactDownload.ChecksumVerified"/>
-    /// says so.
+    /// An artifact with no checksum is refused (<see cref="ArtifactIntegrityFailure.MissingChecksum"/>) before anything
+    /// is fetched. A redirect from the storage host is an error.
     /// </para>
     /// <para>
     /// The verified bytes are those from the position the stream had to the position it is left at. Its length is not
@@ -307,8 +311,9 @@ public sealed partial class TamgaClient
     /// <exception cref="ArgumentNullException"><paramref name="destination"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException"><paramref name="destination"/> is not writable.</exception>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="ttl"/> is out of range — see <see cref="GetArtifactDownloadUrlAsync"/>.</exception>
-    /// <exception cref="ArtifactIntegrityException">The bytes do not match the artifact's size or checksum.</exception>
-    /// <exception cref="HttpRequestException">The storage host refused or failed the fetch. Not mapped to a <see cref="TamgaApiException"/>: it is not a Tamga API response and carries no JSON:API error envelope.</exception>
+    /// <exception cref="ArtifactIntegrityException">The bytes do not match the artifact's size or checksum, or it has none to check.</exception>
+    /// <exception cref="ArtifactNotReadyException"><c>409 ARTIFACT_NOT_READY</c> — no finished upload (vendor credentials; others get <c>404</c>).</exception>
+    /// <exception cref="HttpRequestException">The storage host refused, redirected or failed the fetch. Not mapped to a <see cref="TamgaApiException"/>: it is not a Tamga API response and carries no JSON:API error envelope.</exception>
     public async Task<ArtifactDownload> DownloadArtifactAsync(
         Guid artifactId,
         Stream destination,
@@ -334,6 +339,12 @@ public sealed partial class TamgaClient
         using var response = await client
             .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
             .ConfigureAwait(false);
+
+        // A caller's own client may follow redirects; HttpClient then rewrites the request's URI.
+        if (request.RequestUri != download.Url)
+        {
+            throw new HttpRequestException("The storage host redirected the download, which is not allowed.");
+        }
 
         response.EnsureSuccessStatusCode();
 
@@ -365,7 +376,7 @@ public sealed partial class TamgaClient
             throw;
         }
 
-        return download with { ChecksumVerified = expected is not null };
+        return download with { ChecksumVerified = true };
     }
 
     /// <summary>
@@ -419,10 +430,10 @@ public sealed partial class TamgaClient
         Stream destination,
         Guid artifactId,
         long? size,
-        ArtifactDigest? expected,
+        ArtifactDigest expected,
         CancellationToken cancellationToken)
     {
-        using var hash = expected is null ? null : IncrementalHash.CreateHash(expected.Algorithm);
+        using var hash = IncrementalHash.CreateHash(expected.Algorithm);
         var buffer = new byte[81920];
         long total = 0;
         int read;
@@ -435,7 +446,7 @@ public sealed partial class TamgaClient
                     ArtifactIntegrityFailure.SizeMismatch, artifactId, $"The download is longer than the artifact's {limit} bytes.");
             }
 
-            hash?.AppendData(buffer, 0, read);
+            hash.AppendData(buffer, 0, read);
             await destination.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
         }
 
@@ -445,7 +456,7 @@ public sealed partial class TamgaClient
                 ArtifactIntegrityFailure.SizeMismatch, artifactId, $"The download has {total} bytes; the artifact has {expectedSize}.");
         }
 
-        if (expected is not null && !hash!.GetHashAndReset().AsSpan().SequenceEqual(expected.Value))
+        if (!hash.GetHashAndReset().AsSpan().SequenceEqual(expected.Value))
         {
             throw new ArtifactIntegrityException(
                 ArtifactIntegrityFailure.ChecksumMismatch, artifactId, "The download does not match the artifact's checksum.");
@@ -515,7 +526,7 @@ public sealed partial class TamgaClient
                 // Its own client, never the API one. `UseCookies = false` so no CookieContainer
                 // this process shares can attach anything, and no default header is set on it at
                 // all — the point of this object is that it has nothing to leak.
-                _artifactDownloadHttpClient = new HttpClient(new HttpClientHandler { UseCookies = false });
+                _artifactDownloadHttpClient = new HttpClient(new HttpClientHandler { UseCookies = false, AllowAutoRedirect = false });
                 _ownsArtifactDownloadHttpClient = true;
             }
 
