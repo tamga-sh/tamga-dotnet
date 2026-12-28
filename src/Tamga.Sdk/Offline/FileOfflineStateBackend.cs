@@ -50,6 +50,11 @@ public sealed class FileOfflineStateBackend : IOfflineStateBackend
     private const string TempPrefix = ".state-";
     private const string TempSuffix = ".tmp";
 
+    internal const string IdentityFileName = "installation-identity-dotnet-v1.bin";
+    internal const string IdentityLockFileName = "installation-identity.lock";
+
+    private string _stateFileName = StateFileName;
+    private string _lockFileName = LockFileName;
     private readonly string _directory;
     private readonly TimeProvider _time;
     private readonly Action<TimeSpan> _sleep;
@@ -79,6 +84,18 @@ public sealed class FileOfflineStateBackend : IOfflineStateBackend
         _lockByte = lockByte ?? LockByte;
     }
 
+    /// <summary>
+    /// A backend for an <see cref="InstallationIdentity"/> record in <paramref name="directory"/>. It uses its own
+    /// file and lock, so it may share a directory with the activator's store.
+    /// </summary>
+    /// <param name="directory">The directory, typically on the application's persistent volume.</param>
+    /// <exception cref="OfflineConfigurationException"><paramref name="directory"/> is empty.</exception>
+    public static FileOfflineStateBackend ForInstallationIdentity(string directory) =>
+        new(directory) { _stateFileName = IdentityFileName, _lockFileName = IdentityLockFileName, LockWait = IdentityLockWait };
+
+    // A heartbeat holds the identity lock across its request, retries included.
+    private static readonly TimeSpan IdentityLockWait = TimeSpan.FromMinutes(2);
+
     internal TimeSpan LockWait { get; init; } = DefaultLockTimeout;
 
     /// <summary>Runs between <see cref="Load"/>'s look at the path and its open: where a test lets a writer replace the file.</summary>
@@ -94,7 +111,7 @@ public sealed class FileOfflineStateBackend : IOfflineStateBackend
         File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, FileOptions.SequentialScan);
 
     /// <summary>The path of the state file.</summary>
-    public string StatePath => Path.Combine(_directory, StateFileName);
+    public string StatePath => Path.Combine(_directory, _stateFileName);
 
     /// <summary>
     /// Where the default backend keeps the record: Linux <c>$XDG_DATA_HOME/tamga/&lt;account&gt;/&lt;product&gt;</c> (falling
@@ -211,7 +228,7 @@ public sealed class FileOfflineStateBackend : IOfflineStateBackend
     public IDisposable AcquireLock()
     {
         CreateDirectory();
-        var path = Path.Combine(_directory, LockFileName);
+        var path = Path.Combine(_directory, _lockFileName);
         var deadline = Stopwatch.GetTimestamp() + (long)(Stopwatch.Frequency * LockWait.TotalSeconds);
         while (true)
         {
@@ -236,7 +253,7 @@ public sealed class FileOfflineStateBackend : IOfflineStateBackend
                 {
                     // Not another holder: a file system that has no byte locks (or runs out of them). Failing closed beats
                     // changing the record unprotected, and retrying would not help.
-                    throw new IOException($"The file system of {_directory} cannot lock {LockFileName}, so the offline state cannot be changed safely.", ex);
+                    throw new IOException($"The file system of {_directory} cannot lock {_lockFileName}, so the offline state cannot be changed safely.", ex);
                 }
 
                 return stream;
@@ -254,7 +271,7 @@ public sealed class FileOfflineStateBackend : IOfflineStateBackend
             catch (Exception ex) when (ex is NotSupportedException or PlatformNotSupportedException)
             {
                 stream?.Dispose();
-                throw new IOException($"The file system of {_directory} cannot lock {LockFileName}, so the offline state cannot be changed safely.", ex);
+                throw new IOException($"The file system of {_directory} cannot lock {_lockFileName}, so the offline state cannot be changed safely.", ex);
             }
             catch
             {

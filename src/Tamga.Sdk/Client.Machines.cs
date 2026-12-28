@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Tamga.Sdk.Models;
 
@@ -992,6 +993,18 @@ public sealed class HeartbeatScheduler : IAsyncDisposable
     /// </remarks>
     public event Action<Machine>? Dead;
 
+    /// <summary>
+    /// Set to an <see cref="InstallationIdentity.HeartbeatSequence"/> to ping with the heartbeat sequence; leave
+    /// <see langword="null"/> for a plain ping. See <see cref="SequenceNotOk"/>.
+    /// </summary>
+    public HeartbeatSequence? Sequence { get; init; }
+
+    /// <summary>
+    /// Raised after a ping whose sequence status is anything other than <see cref="HeartbeatSequenceStatus.Ok"/>,
+    /// including <see cref="HeartbeatSequenceStatus.Enrolled"/> on the first ping of a machine. The loop continues.
+    /// </summary>
+    public event Action<HeartbeatPing>? SequenceNotOk;
+
     /// <summary>Creates a scheduler for a single machine. Call <see cref="Start"/> to begin pinging.</summary>
     /// <param name="client">The client used to send each heartbeat ping.</param>
     /// <param name="machineId">The ID of the machine to ping.</param>
@@ -1066,9 +1079,33 @@ public sealed class HeartbeatScheduler : IAsyncDisposable
             while (await _timer.WaitForNextTickAsync(cancellationToken).ConfigureAwait(false))
             {
                 Machine machine;
+                HeartbeatPing? ping = null;
+                var answered = new StrongBox<bool>();
                 try
                 {
-                    machine = await _client.PingHeartbeatAsync(_machineId, cancellationToken).ConfigureAwait(false);
+                    if (Sequence is null)
+                    {
+                        machine = await _client.PingHeartbeatAsync(_machineId, cancellationToken).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        ping = await _client.PingHeartbeatWithSequenceAsync(_machineId, Sequence, answered, cancellationToken).ConfigureAwait(false);
+                        machine = ping.Machine;
+                    }
+                }
+                // Nothing was sent because the identity could not be used: report it, then keep the machine alive.
+                catch (InstallationIdentityException ex) when (!answered.Value && Faulted is not null)
+                {
+                    InvokeFaulted(ex);
+                    try
+                    {
+                        machine = await _client.PingHeartbeatAsync(_machineId, cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (Exception plain) when (plain is not OperationCanceledException)
+                    {
+                        InvokeFaulted(plain);
+                        continue;
+                    }
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
@@ -1079,6 +1116,11 @@ public sealed class HeartbeatScheduler : IAsyncDisposable
                 // A throwing Pinged/Dead handler must not kill the loop — reroute to Faulted
                 // instead, same as a failed ping itself.
                 InvokeSafely(Pinged, machine);
+                if (ping is { SequenceStatus: { } status } && status != HeartbeatSequenceStatus.Ok)
+                {
+                    InvokeSafely(SequenceNotOk, ping);
+                }
+
                 // Defensive only: a ping response cannot currently be DEAD. The ping writes
                 // last_heartbeat_at = NOW() and the server derives the status from that same
                 // timestamp, so it answers ALIVE or RESURRECTED. This branch exists because DEAD
@@ -1099,11 +1141,11 @@ public sealed class HeartbeatScheduler : IAsyncDisposable
         }
     }
 
-    private void InvokeSafely(Action<Machine>? handler, Machine machine)
+    private void InvokeSafely<T>(Action<T>? handler, T value)
     {
         try
         {
-            handler?.Invoke(machine);
+            handler?.Invoke(value);
         }
         catch (Exception ex)
         {

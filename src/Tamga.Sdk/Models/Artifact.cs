@@ -44,8 +44,8 @@ public sealed record ArtifactAttributes
     public long? Filesize { get; init; }
 
     /// <summary>
-    /// The publisher-supplied checksum of the file's bytes. Verify the downloaded bytes against
-    /// this before executing them — see <see cref="TamgaClient.DownloadArtifactAsync"/>.
+    /// The checksum of the file's bytes. <see cref="TamgaClient.DownloadArtifactAsync"/> and
+    /// <see cref="TamgaClient.DownloadArtifactToFileAsync"/> verify the download against it.
     /// </summary>
     /// <remarks>
     /// The encoding and algorithm are not stated in a separate field: the server infers both from
@@ -201,4 +201,11 @@ public sealed record ArtifactDownload
     /// documented on <see cref="TamgaClient.GetArtifactDownloadUrlAsync"/>).
     /// </summary>
     public required Uri Url { get; init; }
+
+    /// <summary>
+    /// <see langword="true"/> when the downloaded bytes were hashed and matched the artifact's checksum;
+    /// <see langword="false"/> when it publishes none (or nothing was downloaded). The size is checked whenever
+    /// the artifact publishes a <c>filesize</c>.
+    /// </summary>
+    public bool ChecksumVerified { get; init; }
 }

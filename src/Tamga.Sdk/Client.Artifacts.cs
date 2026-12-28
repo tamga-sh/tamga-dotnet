@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using Tamga.Sdk.Models;
 
 namespace Tamga.Sdk;
@@ -290,16 +291,23 @@ public sealed partial class TamgaClient
     /// <see cref="TamgaClientOptions.ArtifactDownloadHttpClient"/> to choose your own.
     /// </para>
     /// <para>
-    /// ⚠ <b>This method does not verify <see cref="Artifact.Checksum"/>.</b> It cannot: the
-    /// checksum's algorithm and encoding are inferred server-side from the string's shape, the
-    /// publisher may have supplied none at all, and a verification that silently passes on a null
-    /// checksum is worse than no verification. Hash what you received and compare it yourself
-    /// before executing anything.
+    /// The bytes are verified as they arrive: more bytes than <see cref="Artifact.Filesize"/> stop the copy, and
+    /// the size and <see cref="Artifact.Checksum"/> must match before this method returns. On any failure a
+    /// seekable <paramref name="destination"/> is truncated back to where it started; a non-seekable one has
+    /// already received the bytes, so discard them (use <see cref="DownloadArtifactToFileAsync"/> for a file).
+    /// An artifact with no checksum is accepted on its size alone, and <see cref="ArtifactDownload.ChecksumVerified"/>
+    /// says so.
+    /// </para>
+    /// <para>
+    /// The verified bytes are those from the position the stream had to the position it is left at. Its length is not
+    /// trimmed: a destination that already held more keeps what lies behind them. After a failure, whatever the download
+    /// appended is removed, but bytes it overwrote are not restored and must not be used.
     /// </para>
     /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="destination"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException"><paramref name="destination"/> is not writable.</exception>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="ttl"/> is out of range — see <see cref="GetArtifactDownloadUrlAsync"/>.</exception>
+    /// <exception cref="ArtifactIntegrityException">The bytes do not match the artifact's size or checksum.</exception>
     /// <exception cref="HttpRequestException">The storage host refused or failed the fetch. Not mapped to a <see cref="TamgaApiException"/>: it is not a Tamga API response and carries no JSON:API error envelope.</exception>
     public async Task<ArtifactDownload> DownloadArtifactAsync(
         Guid artifactId,
@@ -314,6 +322,8 @@ public sealed partial class TamgaClient
         }
 
         var download = await GetArtifactDownloadUrlAsync(artifactId, ttl, cancellationToken).ConfigureAwait(false);
+        // Parsed before the fetch so an unverifiable artifact is refused without transferring it.
+        var expected = ArtifactDigest.Parse(artifactId, download.Artifact.Checksum);
 
         var client = GetOrCreateArtifactDownloadHttpClient();
 
@@ -328,9 +338,118 @@ public sealed partial class TamgaClient
         response.EnsureSuccessStatusCode();
 
         await using var source = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
-        await source.CopyToAsync(destination, cancellationToken).ConfigureAwait(false);
+        var start = destination.CanSeek ? destination.Position : 0;
+        var originalLength = destination.CanSeek ? destination.Length : 0;
+        try
+        {
+            await CopyVerifiedAsync(source, destination, artifactId, download.Artifact.Filesize, expected, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception failure) when (destination.CanSeek)
+        {
+            try
+            {
+                // Only what the download appended is cut off: what was already behind the position is the caller's.
+                if (destination.Length > originalLength)
+                {
+                    destination.SetLength(originalLength);
+                }
 
-        return download;
+                destination.Position = start;
+            }
+            catch (Exception rollback) when (rollback is IOException or NotSupportedException or ObjectDisposedException)
+            {
+                // The download's failure is what the caller must see; the rollback's travels with it.
+                failure.Data["RollbackFailure"] = rollback;
+            }
+
+            throw;
+        }
+
+        return download with { ChecksumVerified = expected is not null };
+    }
+
+    /// <summary>
+    /// As <see cref="DownloadArtifactAsync"/>, into a file: the bytes go to a temporary file next to
+    /// <paramref name="path"/> and replace it only once verified. On any failure the temporary file is deleted and
+    /// an existing file at <paramref name="path"/> is left as it was.
+    /// </summary>
+    /// <param name="artifactId">The artifact whose bytes to fetch.</param>
+    /// <param name="path">The destination file.</param>
+    /// <param name="ttl">Presigned-URL lifetime — see <see cref="GetArtifactDownloadUrlAsync"/>.</param>
+    /// <param name="cancellationToken">Cancels both requests and the copy.</param>
+    /// <exception cref="ArtifactIntegrityException">The bytes do not match the artifact's size or checksum.</exception>
+    public async Task<ArtifactDownload> DownloadArtifactToFileAsync(
+        Guid artifactId,
+        string path,
+        TimeSpan? ttl = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        var target = Path.GetFullPath(path);
+        // Short, so that a target name near the file system's limit still has a usable sibling.
+        var temp = Path.Combine(Path.GetDirectoryName(target) ?? ".", $".tamga-{Guid.NewGuid():N}.partial");
+        try
+        {
+            ArtifactDownload download;
+            await using (var file = new FileStream(temp, FileMode.CreateNew, FileAccess.Write))
+            {
+                download = await DownloadArtifactAsync(artifactId, file, ttl, cancellationToken).ConfigureAwait(false);
+                // On disk before the rename, so a crash cannot leave the target name on an empty file.
+                file.Flush(flushToDisk: true);
+            }
+
+            File.Move(temp, target, overwrite: true);
+            return download;
+        }
+        finally
+        {
+            try
+            {
+                File.Delete(temp);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Best effort: a leftover temp file must not replace the download's own failure.
+            }
+        }
+    }
+
+    private static async Task CopyVerifiedAsync(
+        Stream source,
+        Stream destination,
+        Guid artifactId,
+        long? size,
+        ArtifactDigest? expected,
+        CancellationToken cancellationToken)
+    {
+        using var hash = expected is null ? null : IncrementalHash.CreateHash(expected.Algorithm);
+        var buffer = new byte[81920];
+        long total = 0;
+        int read;
+        while ((read = await source.ReadAsync(buffer, cancellationToken).ConfigureAwait(false)) > 0)
+        {
+            total += read;
+            if (size is { } limit && total > limit)
+            {
+                throw new ArtifactIntegrityException(
+                    ArtifactIntegrityFailure.SizeMismatch, artifactId, $"The download is longer than the artifact's {limit} bytes.");
+            }
+
+            hash?.AppendData(buffer, 0, read);
+            await destination.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
+        }
+
+        if (size is { } expectedSize && total != expectedSize)
+        {
+            throw new ArtifactIntegrityException(
+                ArtifactIntegrityFailure.SizeMismatch, artifactId, $"The download has {total} bytes; the artifact has {expectedSize}.");
+        }
+
+        if (expected is not null && !hash!.GetHashAndReset().AsSpan().SequenceEqual(expected.Value))
+        {
+            throw new ArtifactIntegrityException(
+                ArtifactIntegrityFailure.ChecksumMismatch, artifactId, "The download does not match the artifact's checksum.");
+        }
     }
 
     /// <summary>

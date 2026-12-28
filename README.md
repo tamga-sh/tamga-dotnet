@@ -403,6 +403,87 @@ license — one only inherited via the policy (no `license_entitlements` row)
 answers `404` on all three, because there is no counter to increment until
 it is attached directly.
 
+## Downloading release artifacts
+
+```csharp
+ArtifactDownload download = await client.DownloadArtifactToFileAsync(artifactId, "installer.exe");
+```
+
+The bytes are streamed (never buffered whole) and checked against the artifact's `filesize` and
+`checksum` (SHA-256, SHA-384 or SHA-512). A difference throws `ArtifactIntegrityException`; the
+partial file is deleted and an existing file at the path is left as it was.
+`DownloadArtifactAsync(artifactId, stream)` does the same into your own stream, truncating a
+seekable one on failure; bytes already written to a non-seekable stream must be discarded by you.
+An artifact that publishes no checksum is accepted on size alone, and
+`download.ChecksumVerified` is `false`. The check proves the file matches what the API
+published; it is not a publisher signature.
+
+## Environments (EE)
+
+```csharp
+var options = new TamgaClientOptions { AccountId = "…", BaseUrl = "…", Environment = "sandbox" };
+```
+
+Every API request then carries `Tamga-Environment`. Environments are an EE feature: a CE server
+answers `402 EE_REQUIRED` to a request that names one, so leave it unset there.
+
+## Licensing in containers
+
+A container has no stable hardware, so give it an identity that lives with its data:
+
+```csharp
+var identity = InstallationIdentity.LoadOrCreate(
+    FileOfflineStateBackend.ForInstallationIdentity("/var/lib/myapp"));   // a persistent volume
+
+var activation = await client.ActivateInstallationIdempotentAsync(identity, new CreateMachineRequest
+{
+    Fingerprint = identity.Fingerprint,
+    LicenseId = licenseId,
+});
+
+await using var heartbeat = new HeartbeatScheduler(client, activation.Machine.Id, interval)
+{
+    Sequence = identity.HeartbeatSequence,
+};
+heartbeat.SequenceNotOk += ping => logger.LogWarning("heartbeat sequence: {Status}", ping.SequenceStatus);
+heartbeat.Start();
+```
+
+**Storage.** Any `IOfflineStateBackend` works (a secret store, a database row); give the identity
+its own store, not the offline activator's. A damaged record throws
+`InstallationIdentityException` rather than being replaced by a new identity.
+
+**Sequence.** Each ping presents the value the server gave last time and stores the new one
+before returning. If the identity cannot be read or locked, a scheduler with a `Faulted` handler
+reports it there and then pings without a sequence, so the machine stays alive. The first ping answers `ENROLLED`; anything but `OK` is raised on
+`SequenceNotOk`. `DUPLICATE` is normal after a lost response or a failed save. A ping without a
+sequence (`PingHeartbeatAsync`, or a scheduler with no `Sequence`) behaves as before.
+
+**Clone detection.** A restart alone is not a clone signal. What the server counts is a
+*conflict*: a `DUPLICATE` or `REGRESSED` value presented by a process other than the one that
+advanced it, which is what a second copy of the record does. The first conflict marks the
+machine `SUSPECTED`, sustained conflicts make it `CONFIRMED`; `SUSPECTED` clears by itself after
+the policy's grace period. A validation reports `CLONE_DETECTED` only when it is scoped to the
+machine's fingerprint and the policy's `clone_response` is `RESTRICT`. With a licence key,
+deleting a `CONFIRMED` machine is refused (`409 CLONE_STATUS_LOCKED`).
+
+**Sharing one identity.** Create one `InstallationIdentity` per process. Several processes may
+share an identity **only through shared storage whose lock works across them**: each ping holds
+that lock while it reads the value, pings and stores the new one. A network file system with
+unreliable locks does not qualify, and neither does a custom backend whose `AcquireLock` only
+locks within one process. A custom backend's lock handle must be releasable from any thread (not a
+`Mutex` or `Monitor`). Copies of the record (a cloned volume, an image with a stored identity
+baked in, a restored snapshot) are what gets detected.
+
+**Replicas.** Replicas that should each take a seat need an identity each.
+
+**Stateless lease.** For short-lived replicas keep the identity in memory
+(`new MemoryOfflineStateBackend()`), activate at start, heartbeat, and call
+`DeleteMachineAsync` on shutdown. A replica that is killed never deactivates, so the policy
+must require heartbeats and cull dead machines to free the seat. With a licence key, deleting a
+machine that has been used counts against `max_transfers_per_year`, so such a policy should not
+cap transfers.
+
 ## Auth transports
 
 `TamgaClientOptions.Auth` accepts any one of the eight transports below
@@ -978,6 +1059,17 @@ Notes:
 Vulnerability reporting and the full threat model live in
 [SECURITY.md](SECURITY.md).
 
+## Live server tests
+
+`LiveServerTests` needs a running Tamga server and runs only when `TAMGA_TEST_URL`,
+`TAMGA_TEST_ACCOUNT` and `TAMGA_TEST_LICENSE_KEY` are all set (the licence's policy must allow
+licence-key authentication); otherwise it is reported as skipped:
+
+```bash
+TAMGA_TEST_URL=https://api.example.test TAMGA_TEST_ACCOUNT=acme TAMGA_TEST_LICENSE_KEY=… \
+  dotnet test Tamga.sln --filter LiveServerTests
+```
+
 ## Upgrading to the ML-DSA-87 contract
 
 This release follows the server's move to ML-DSA-87 (FIPS 204), a
@@ -1036,7 +1128,7 @@ around:
   (`401 LICENSE_SUSPENDED`) and expired licenses under a `REVOKE_ACCESS` policy
   (`401 LICENSE_EXPIRED`) are refused at the same front door, before any
   per-endpoint check runs.
-- **18 of the 23 `ValidationCode` values are reachable.** `NotFound` is
+- **19 of the 24 `ValidationCode` values are reachable.** `NotFound` is
   modeled but never emitted (the server returns HTTP 404 directly instead),
   and `Banned`, `ComponentsScopeMismatch`, `ChecksumScopeMismatch` and
   `VersionScopeMismatch` exist for forward-compatibility only. `TooManyUsers`

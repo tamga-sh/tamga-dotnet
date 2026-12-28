@@ -4,7 +4,7 @@ using System.Text.Json.Serialization;
 namespace Tamga.Sdk.Models;
 
 /// <summary>
-/// Mirrors <c>meta.code</c> on the license validate endpoints. Models all 23 wire values; 18 are
+/// Mirrors <c>meta.code</c> on the license validate endpoints. Models all 24 wire values; 19 are
 /// reachable today and 5 are not — <see cref="NotFound"/>, <see cref="Banned"/>,
 /// <see cref="ComponentsScopeMismatch"/>, <see cref="ChecksumScopeMismatch"/>,
 /// <see cref="VersionScopeMismatch"/> (see per-member remarks). An unrecognized/future wire value
@@ -92,12 +92,15 @@ public enum ValidationCode
 
     /// <summary>Wire value <c>VERSION_SCOPE_MISMATCH</c>. ⛔ unreachable: sending <c>scope.version</c> now fails the whole call with <c>422 SCOPE_NOT_SUPPORTED</c> instead, so this code is never reached.</summary>
     VersionScopeMismatch,
+
+    /// <summary>Wire value <c>CLONE_DETECTED</c>. ✅ reachable: a fingerprint-scoped validation of a machine whose clone status is raised, on a policy with <c>clone_response = RESTRICT</c>. Not an over-limit code: nothing is rolled back.</summary>
+    CloneDetected,
 }
 
 /// <summary>
 /// Converts <see cref="ValidationCode"/> to/from its wire string, falling back to
 /// <see cref="ValidationCode.Unknown"/> for any unrecognized value instead of throwing — required
-/// so a future server-side addition to the 24-value enum doesn't hard-fail deserialization for
+/// so a future server-side addition to the 25-value enum doesn't hard-fail deserialization for
 /// SDK consumers who haven't upgraded yet.
 /// </summary>
 public sealed class ValidationCodeConverter : JsonConverter<ValidationCode>
@@ -131,6 +134,7 @@ public sealed class ValidationCodeConverter : JsonConverter<ValidationCode>
             "COMPONENTS_SCOPE_MISMATCH" => ValidationCode.ComponentsScopeMismatch,
             "CHECKSUM_SCOPE_MISMATCH" => ValidationCode.ChecksumScopeMismatch,
             "VERSION_SCOPE_MISMATCH" => ValidationCode.VersionScopeMismatch,
+            "CLONE_DETECTED" => ValidationCode.CloneDetected,
             _ => ValidationCode.Unknown,
         };
     }
@@ -170,6 +174,7 @@ public sealed class ValidationCodeConverter : JsonConverter<ValidationCode>
         ValidationCode.ComponentsScopeMismatch => "COMPONENTS_SCOPE_MISMATCH",
         ValidationCode.ChecksumScopeMismatch => "CHECKSUM_SCOPE_MISMATCH",
         ValidationCode.VersionScopeMismatch => "VERSION_SCOPE_MISMATCH",
+        ValidationCode.CloneDetected => "CLONE_DETECTED",
         _ => "UNKNOWN",
     };
 }

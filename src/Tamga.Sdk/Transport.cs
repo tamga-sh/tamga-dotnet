@@ -68,6 +68,22 @@ public sealed class TamgaClientOptions
     /// <summary>Test seam: replaces the CSPRNG nonce generator for <c>Tamga-Accept-Signature</c>.</summary>
     internal Func<string>? NonceFactory { get; init; }
 
+    /// <summary>
+    /// The environment (id or code) every request runs in, sent as <c>Tamga-Environment</c>. Environments are
+    /// an EE feature: a CE server answers <c>402 EE_REQUIRED</c> to any request that names one.
+    /// <see langword="null"/> (the default) sends nothing.
+    /// </summary>
+    /// <exception cref="ArgumentException">The value is empty or holds a character outside printable ASCII.</exception>
+    public string? Environment
+    {
+        get => _environment;
+        init => _environment = value is null || (value.Length > 0 && value.All(c => c is >= '!' and <= '~'))
+            ? value
+            : throw new ArgumentException("Environment must be a non-empty printable ASCII id or code without spaces.", nameof(value));
+    }
+
+    private readonly string? _environment;
+
     /// <summary>TOTP 2FA code, sent as <c>Tamga-OTP</c> on every authenticated request when set.</summary>
     public string? Otp { get; init; }
 
@@ -601,9 +617,10 @@ public sealed class TamgaTransport
             request.Headers.Add("Tamga-OTP", _options.Otp);
         }
 
-        // GOTCHA: do NOT add a Tamga-Environment request header here — it's an unimplemented,
-        // planned EE feature with no server-side read path (Tamga API protocol specification
-        // gap #7).
+        if (_options.Environment is { } environment)
+        {
+            request.Headers.Add("Tamga-Environment", environment);
+        }
 
         string? signingNonce = null;
         if (_options.ResponseSigning is not null && IsValidationRequest(method, path))
