@@ -25,6 +25,7 @@ public class ArtifactTests
     [InlineData(nameof(ArtifactAttributes.Filesize), "filesize")]
     [InlineData(nameof(ArtifactAttributes.Checksum), "checksum")]
     [InlineData(nameof(ArtifactAttributes.Platform), "platform")]
+    [InlineData(nameof(ArtifactAttributes.ReleaseId), "releaseId")]
     [InlineData(nameof(ArtifactAttributes.Arch), "arch")]
     [InlineData(nameof(ArtifactAttributes.Signature), "signature")]
     [InlineData(nameof(ArtifactAttributes.Status), "status")]
@@ -40,12 +41,11 @@ public class ArtifactTests
     }
 
     /// <summary>
-    /// The serializer projects neither <c>release_id</c> nor <c>environment_id</c>, so a member for
-    /// either could only ever answer <see cref="Guid.Empty"/> — the phantom-relationship trap that
-    /// cost the licence and machine models five members in 2.1.0.
+    /// The serializer does not project <c>environment_id</c>, so a member for it could only ever answer
+    /// <see cref="Guid.Empty"/> — the phantom-relationship trap that cost the licence and machine models
+    /// five members in 2.1.0.
     /// </summary>
     [Theory]
-    [InlineData("ReleaseId")]
     [InlineData("EnvironmentId")]
     public void Artifact_HasNoPhantomRelationshipId(string name)
     {

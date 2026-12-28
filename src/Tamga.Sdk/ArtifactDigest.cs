@@ -8,13 +8,13 @@ namespace Tamga.Sdk;
 /// </summary>
 internal sealed record ArtifactDigest(HashAlgorithmName Algorithm, byte[] Value)
 {
-    /// <summary>The digest, or <see langword="null"/> when the artifact publishes none.</summary>
-    /// <exception cref="ArtifactIntegrityException">A checksum is published that this SDK cannot verify.</exception>
-    public static ArtifactDigest? Parse(Guid artifactId, string? checksum)
+    /// <exception cref="ArtifactIntegrityException">No checksum is published, or one this SDK cannot verify.</exception>
+    public static ArtifactDigest Parse(Guid artifactId, string? checksum)
     {
         if (string.IsNullOrEmpty(checksum))
         {
-            return null;
+            throw new ArtifactIntegrityException(
+                ArtifactIntegrityFailure.MissingChecksum, artifactId, "The artifact publishes no checksum, so it cannot be verified.");
         }
 
         var bytes = Decode(checksum);

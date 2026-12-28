@@ -25,7 +25,7 @@ namespace Tamga.Sdk.Models;
 /// </list>
 /// <para>
 /// Reaching for a cursor here, or for <see cref="Total"/> there, is the same mistake in opposite
-/// directions. The machine collection is the only listing in this SDK that is offset-paginated.
+/// directions. The machine and release collections are offset-paginated.
 /// </para>
 /// </remarks>
 /// <typeparam name="T">The resource type in this page.</typeparam>

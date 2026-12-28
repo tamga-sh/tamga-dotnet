@@ -106,22 +106,22 @@ public sealed record Release
 /// The query for <c>GET /releases/actions/upgrade</c>. Four of the six parameters are required by
 /// the server, not optional.
 /// </summary>
-/// <remarks>
-/// ⚠ A missing required parameter is rejected by the framework's own query extractor, before any
-/// handler code runs, so the answer is a <b>plain-text 400</b> rather than the JSON:API error
-/// envelope every other failure on this API produces. That is why all four are
-/// <see langword="required"/> here: the SDK cannot give a caller a typed error for a mistake it
-/// let through.
-/// </remarks>
+/// <remarks>A missing required parameter is <c>400 INVALID_QUERY</c>, so all four are <see langword="required"/>.</remarks>
 public sealed record UpgradeCheckRequest
 {
     /// <summary>The product whose releases to search. Required.</summary>
     public required Guid ProductId { get; init; }
 
-    /// <summary>The platform to match, e.g. <c>windows</c>. Required.</summary>
+    /// <summary>
+    /// The platform to match, e.g. <c>windows</c>. With <see cref="Filetype"/> <c>oci</c> it is
+    /// <c>os[/arch[/variant]]</c>, e.g. <c>linux/amd64</c>; a bare <c>linux</c> matches any architecture. Required.
+    /// </summary>
     public required string Platform { get; init; }
 
-    /// <summary>The artifact filetype to match, e.g. <c>exe</c>. Required.</summary>
+    /// <summary>
+    /// The artifact's file type key to match, e.g. <c>exe</c> or <c>tar.gz</c>; <c>oci</c> offers releases that carry a
+    /// container image instead of an uploaded artifact. Required.
+    /// </summary>
     public required string Filetype { get; init; }
 
     /// <summary>The caller's current semver version. Required.</summary>
@@ -140,6 +140,9 @@ public sealed record UpgradeCheckRequest
     /// </summary>
     /// <remarks>Not a valid semver requirement answers <c>422 INVALID_CONSTRAINT</c>.</remarks>
     public string? Constraint { get; init; }
+
+    /// <summary>With <see cref="Filetype"/> <c>oci</c>: the package key whose image the release must carry.</summary>
+    public string? Package { get; init; }
 }
 
 /// <summary>

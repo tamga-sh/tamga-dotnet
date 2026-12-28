@@ -341,6 +341,8 @@ carries the same four attributes when the server that issued it knew them. The s
 | `FindMachineByFingerprintAsync(licenseId, fp)` | the above, license-scoped and exact-matched client-side |
 | `ListMachineProcessesAsync(machineId, ...)` | `GET /machines/{id}/processes` — **keyset**-paginated |
 | `DeleteProcessAsync(id)` | `DELETE /processes/{id}` |
+| `ListReleasesAsync(options)` | `GET /releases` — **offset**-paginated |
+| `GetReleaseAsync(id)` | `GET /releases/{id}` |
 | `CheckForUpgradeAsync(request)` | `GET /releases/actions/upgrade` |
 | `GetHealthAsync()` | `GET /v1/health` |
 
@@ -403,6 +405,57 @@ license — one only inherited via the policy (no `license_entitlements` row)
 answers `404` on all three, because there is no counter to increment until
 it is attached directly.
 
+## Releases and updates
+
+```csharp
+OffsetPage<Release> releases = await client.ListReleasesAsync(
+    new ListReleasesOptions { ProductId = productId, Channel = "stable", PageSize = 20 });
+```
+
+A license sees only the releases it may reach, and `Total` counts only those.
+
+**Without a `Constraint` the upgrade check offers patch releases only** (`~x.y.z` of your version).
+Pass one, such as `>=1.0.0`, to be offered minor and major releases. Send the version without a `v`
+prefix (`422 INVALID_VERSION`). A `null` `Release` means nothing newer is offered to you.
+
+```csharp
+UpgradeCheck check = await client.CheckForUpgradeAsync(new UpgradeCheckRequest
+{
+    ProductId = productId,
+    Platform = "linux",
+    Filetype = "tar.gz",
+    Version = "1.2.0",
+    Channel = "stable",
+    Constraint = ">=1.0.0",
+});
+
+if (check.Release is { } release)
+{
+    Page<Artifact> artifacts = await client.ListReleaseArtifactsAsync(release.Id);
+    Artifact? build = artifacts.Items.FirstOrDefault(a =>
+        a is { Platform: "linux", Arch: "x86_64", Filetype: "tar.gz", Status: "UPLOADED" });
+    if (build is not null)
+    {
+        await client.DownloadArtifactToFileAsync(build.Id, "update.tar.gz");
+    }
+}
+```
+
+For container images use `Filetype = "oci"` and `Platform = "os[/arch[/variant]]"`; `Package` narrows
+the search to one package key:
+
+```csharp
+UpgradeCheck image = await client.CheckForUpgradeAsync(new UpgradeCheckRequest
+{
+    ProductId = productId,
+    Platform = "linux/amd64",
+    Filetype = "oci",
+    Package = "my-app",
+    Version = "1.2.0",
+    Constraint = ">=1.0.0",
+});
+```
+
 ## Downloading release artifacts
 
 ```csharp
@@ -410,13 +463,13 @@ ArtifactDownload download = await client.DownloadArtifactToFileAsync(artifactId,
 ```
 
 The bytes are streamed (never buffered whole) and checked against the artifact's `filesize` and
-`checksum` (SHA-256, SHA-384 or SHA-512). A difference throws `ArtifactIntegrityException`; the
-partial file is deleted and an existing file at the path is left as it was.
-`DownloadArtifactAsync(artifactId, stream)` does the same into your own stream, truncating a
-seekable one on failure; bytes already written to a non-seekable stream must be discarded by you.
-An artifact that publishes no checksum is accepted on size alone, and
-`download.ChecksumVerified` is `false`. The check proves the file matches what the API
-published; it is not a publisher signature.
+`checksum` (SHA-256, SHA-384 or SHA-512). A difference, or an artifact that publishes no checksum,
+throws `ArtifactIntegrityException`; the partial file is deleted and an existing file at the path is
+left as it was. `DownloadArtifactAsync(artifactId, stream)` does the same into your own stream,
+removing what it appended on failure; bytes already written to a non-seekable stream must be
+discarded by you. A redirect from the storage host is an error. A download URL for a license key or an
+anonymous caller is valid for at most 300 seconds; vendor and product tokens may ask for up to a week. The check proves the file matches what the API published; it is not a
+publisher signature.
 
 ## Environments (EE)
 
