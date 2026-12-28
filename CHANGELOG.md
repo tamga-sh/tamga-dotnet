@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.8.0](https://github.com/tamga-sh/tamga-dotnet/compare/v2.7.0...v2.8.0) (2026-12-28)
+
+
+### Features
+
+* add release listing and reads and the package upgrade check for container images ([#79](https://github.com/tamga-sh/tamga-dotnet/issues/79)) ([541d562](https://github.com/tamga-sh/tamga-dotnet/commit/541d5627d555ffb36bcdefec3fa78ba222a16201))
+* add verified downloads, installation identity and heartbeat sequence ([#77](https://github.com/tamga-sh/tamga-dotnet/issues/77)) ([6492627](https://github.com/tamga-sh/tamga-dotnet/commit/64926270c904ec94e6d0e5c9ea45076bd63d2975))
+
 ## [2.7.0](https://github.com/tamga-sh/tamga-dotnet/compare/v2.6.1...v2.7.0) (2026-12-15)
 
 
