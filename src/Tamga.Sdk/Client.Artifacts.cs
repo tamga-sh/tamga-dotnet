@@ -196,7 +196,8 @@ public sealed partial class TamgaClient
     /// binary by asking for the payload instead of the release.
     /// </para>
     /// <para>
-    /// For a license key the server caps the URL at <b>300 seconds</b>, whatever <paramref name="ttl"/> asks for.
+    /// For a license key or an anonymous caller the server caps the URL at <b>300 seconds</b>, whatever
+    /// <paramref name="ttl"/> asks for; vendor and product tokens may ask for up to a week.
     /// </para>
     /// <para>
     /// ⚠ The returned URL is itself a bearer credential for those bytes until it expires. Do not

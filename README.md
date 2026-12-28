@@ -467,8 +467,8 @@ The bytes are streamed (never buffered whole) and checked against the artifact's
 throws `ArtifactIntegrityException`; the partial file is deleted and an existing file at the path is
 left as it was. `DownloadArtifactAsync(artifactId, stream)` does the same into your own stream,
 removing what it appended on failure; bytes already written to a non-seekable stream must be
-discarded by you. A redirect from the storage host is an error. A download URL for a license key is
-valid for at most 300 seconds. The check proves the file matches what the API published; it is not a
+discarded by you. A redirect from the storage host is an error. A download URL for a license key or an
+anonymous caller is valid for at most 300 seconds; vendor and product tokens may ask for up to a week. The check proves the file matches what the API published; it is not a
 publisher signature.
 
 ## Environments (EE)
