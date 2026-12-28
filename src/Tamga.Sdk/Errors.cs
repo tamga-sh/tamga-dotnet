@@ -185,6 +185,15 @@ public sealed class FingerprintTakenException : TamgaApiException
             : null;
 }
 
+/// <summary><c>409 ARTIFACT_NOT_READY</c> — the artifact has no finished upload to download. Only vendor credentials see it; others get <c>404</c>.</summary>
+public sealed class ArtifactNotReadyException : TamgaApiException
+{
+    /// <summary>Constructs from a parsed API error.</summary>
+    public ArtifactNotReadyException(TamgaApiError error) : base(error) { }
+
+    internal ArtifactNotReadyException(TamgaApiError error, Exception? errorBodyParseFailure) : base(error, errorBodyParseFailure) { }
+}
+
 /// <summary><c>409 PID_TAKEN</c> — a process PID is already in use on the target machine.</summary>
 public sealed class PidTakenException : TamgaApiException
 {
@@ -798,6 +807,7 @@ public static class TamgaErrorMapper
         "LICENSE_SUSPENDED" => new LicenseSuspendedException(error, errorBodyParseFailure),
         "LICENSE_EXPIRED" => new LicenseExpiredException(error, errorBodyParseFailure),
         "LICENSE_NOT_ALLOWED" => new LicenseNotAllowedException(error, errorBodyParseFailure),
+        "ARTIFACT_NOT_READY" => new ArtifactNotReadyException(error, errorBodyParseFailure),
         "NOT_FOUND" => new TamgaNotFoundException(error, errorBodyParseFailure),
         "UNAUTHORIZED" => new TamgaUnauthorizedException(error, errorBodyParseFailure),
         "FORBIDDEN" => new TamgaForbiddenException(error, errorBodyParseFailure),
@@ -817,6 +827,9 @@ public enum ArtifactIntegrityFailure
 
     /// <summary>The artifact publishes a <c>checksum</c> that is not a SHA-256, SHA-384 or SHA-512 digest in hex or base64.</summary>
     UnsupportedChecksum,
+
+    /// <summary>The artifact publishes no <c>checksum</c>, so its bytes cannot be verified.</summary>
+    MissingChecksum,
 }
 
 /// <summary>

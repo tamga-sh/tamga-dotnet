@@ -20,17 +20,13 @@ namespace Tamga.Sdk.Models;
 /// Every <c>[JsonPropertyName]</c> below is therefore spelled out rather than left to a naming
 /// policy.
 /// </para>
-/// <para>
-/// Note what the serializer does <em>not</em> project: the <c>artifacts</c> row has
-/// <c>release_id</c> and <c>environment_id</c> columns, but <c>ArtifactAttributes</c> lists
-/// neither, so there is no way to get from an artifact back to its release through this
-/// resource. Do not add a <c>ReleaseId</c> member that could only ever be
-/// <see cref="Guid.Empty"/> — the same phantom-relationship trap that cost the licence and
-/// machine models five members in 2.1.0.
-/// </para>
 /// </remarks>
 public sealed record ArtifactAttributes
 {
+    /// <summary>The release the artifact belongs to; <see langword="null"/> from a server that does not send it.</summary>
+    [JsonPropertyName("releaseId")]
+    public Guid? ReleaseId { get; init; }
+
     /// <summary>The artifact's filename, e.g. <c>MyApp-1.2.3-win-x64.exe</c>.</summary>
     [JsonPropertyName("filename")]
     public string Filename { get; init; } = "";
@@ -114,6 +110,9 @@ public sealed record Artifact
     /// <summary>The artifact's unique ID, taken from <c>data.id</c>.</summary>
     public Guid Id { get; init; }
 
+    /// <summary>The release the artifact belongs to.</summary>
+    public Guid? ReleaseId { get; init; }
+
     /// <summary>The artifact's filename.</summary>
     public string Filename { get; init; } = "";
 
@@ -158,6 +157,7 @@ public sealed record Artifact
         return new Artifact
         {
             Id = resource.Id,
+            ReleaseId = attrs.ReleaseId,
             Filename = attrs.Filename,
             Filetype = attrs.Filetype,
             Filesize = attrs.Filesize,
@@ -203,9 +203,8 @@ public sealed record ArtifactDownload
     public required Uri Url { get; init; }
 
     /// <summary>
-    /// <see langword="true"/> when the downloaded bytes were hashed and matched the artifact's checksum;
-    /// <see langword="false"/> when it publishes none (or nothing was downloaded). The size is checked whenever
-    /// the artifact publishes a <c>filesize</c>.
+    /// <see langword="true"/> after a download: the bytes were hashed and matched the artifact's checksum (one without a
+    /// checksum is refused). <see langword="false"/> when only the URL was asked for.
     /// </summary>
     public bool ChecksumVerified { get; init; }
 }

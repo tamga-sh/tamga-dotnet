@@ -452,20 +452,7 @@ public sealed partial class TamgaClient
         IReadOnlyCollection<FingerprintStrength>? fingerprintStrengths,
         CancellationToken cancellationToken)
     {
-        if (pageNumber is < 1)
-        {
-            throw new ArgumentOutOfRangeException(
-                nameof(pageNumber), pageNumber, "Page numbers are 1-based; pass null for the first page.");
-        }
-
-        if (pageSize is < 1)
-        {
-            throw new ArgumentOutOfRangeException(
-                nameof(pageSize), pageSize, "Page size must be at least 1; pass null for the default of 100.");
-        }
-
-        var effectiveNumber = pageNumber ?? 1;
-        var effectiveSize = Math.Min(pageSize ?? MaxMachinesPageSize, MaxMachinesPageSize);
+        var (effectiveNumber, effectiveSize) = EffectiveOffsetPage(pageNumber, pageSize, MaxMachinesPageSize);
 
         var parts = new List<string>
         {
@@ -493,19 +480,40 @@ public sealed partial class TamgaClient
         var doc = await _transport.SendJsonApiListAsync<MachineAttributes>(
             HttpMethod.Get, "/machines", query: string.Join('&', parts), cancellationToken: cancellationToken).ConfigureAwait(false);
 
-        var items = doc.Data.Select(Machine.FromResource).ToList();
-        var page = doc.Meta?.Deserialize<JsonApiListMeta>(TamgaJsonOptions.Default)?.Page;
+        return ToOffsetPage(doc.Data.Select(Machine.FromResource).ToList(), doc.Meta, effectiveNumber, effectiveSize);
+    }
 
-        return new OffsetPage<Machine>
+    private static (int Number, int Size) EffectiveOffsetPage(int? pageNumber, int? pageSize, int maxSize)
+    {
+        if (pageNumber is < 1)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(pageNumber), pageNumber, "Page numbers are 1-based; pass null for the first page.");
+        }
+
+        if (pageSize is < 1)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(pageSize), pageSize, $"Page size must be at least 1; pass null for the default of {maxSize}.");
+        }
+
+        return (pageNumber ?? 1, Math.Min(pageSize ?? maxSize, maxSize));
+    }
+
+    private static OffsetPage<T> ToOffsetPage<T>(List<T> items, JsonElement? meta, int number, int size)
+    {
+        var page = meta?.Deserialize<JsonApiListMeta>(TamgaJsonOptions.Default)?.Page;
+
+        return new OffsetPage<T>
         {
             Items = items,
             // Fall back to what was asked for rather than to zero: a missing `meta.page` would
             // otherwise report TotalPages = 0, which makes HasMore false and silently ends a walk
             // on its first page.
-            Number = page?.Number ?? effectiveNumber,
-            Size = page?.Size ?? effectiveSize,
+            Number = page?.Number ?? number,
+            Size = page?.Size ?? size,
             Total = page?.Total ?? items.Count,
-            TotalPages = page?.TotalPages ?? (items.Count == 0 ? 0 : effectiveNumber),
+            TotalPages = page?.TotalPages ?? (items.Count == 0 ? 0 : number),
         };
     }
 

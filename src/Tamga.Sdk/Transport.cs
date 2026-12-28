@@ -109,6 +109,10 @@ public sealed class TamgaClientOptions
     /// keeping the credential off the wire.
     /// </para>
     /// <para>
+    /// Give it a handler with <see cref="HttpClientHandler.AllowAutoRedirect"/> set to <see langword="false"/>: a
+    /// redirect from the storage host is an error. The SDK refuses a followed one, but only after the fact.
+    /// </para>
+    /// <para>
     /// A client supplied here is NOT disposed by <see cref="TamgaClient.Dispose"/> — the caller
     /// keeps ownership, exactly as with the <see cref="TamgaClient(TamgaClientOptions, HttpClient)"/>
     /// constructor. One the SDK created for itself is disposed with the client.
@@ -358,7 +362,7 @@ public sealed record JsonApiListDocument<TAttributes>
 
 /// <summary>
 /// The <c>meta.page</c> object of an OFFSET-paginated JSON:API list response — the machine
-/// collection is the only listing in this SDK that carries one.
+/// and release collections are the listings in this SDK that carry one.
 /// </summary>
 /// <remarks>
 /// Not a keyset cursor. The server builds this from a real <c>COUNT(*)</c> over the same filter
